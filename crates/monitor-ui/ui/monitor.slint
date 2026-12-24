@@ -1,0 +1,118 @@
+import "../../../fonts/B612-Regular.ttf";
+import "../../../fonts/B612-Bold.ttf";
+// Embedded fonts are rasterised at build time: every font size below must be a literal.
+
+export global Tr {
+    in property <bool> fi: true;
+    public pure function alarm(id: int) -> string {
+        if (id == 1) { return fi ? "Syke matala" : "Heart rate low"; }
+        if (id == 2) { return fi ? "Syke korkea" : "Heart rate high"; }
+        if (id == 3) { return fi ? "SpO₂ matala" : "SpO₂ low"; }
+        if (id == 4) { return fi ? "Hengitys harva" : "Resp. rate low"; }
+        if (id == 5) { return fi ? "Hengitys tiheä" : "Resp. rate high"; }
+        if (id == 10) { return fi ? "Syke: ei mittausta" : "HR: no reading"; }
+        if (id == 11) { return fi ? "SpO₂: ei mittausta" : "SpO₂: no reading"; }
+        if (id == 12) { return fi ? "Hengitys: ei mittausta" : "RESP: no reading"; }
+        if (id == 13) { return fi ? "Lämpö: ei mittausta" : "TEMP: no reading"; }
+        if (id == 20) { return fi ? "Radioyhteys poikki" : "Radio link lost"; }
+        if (id == 21) { return fi ? "Näyttö ei vastannut" : "Screen did not answer"; }
+        return (fi ? "Hälytys " : "Alarm ") + id;
+    }
+}
+global Ink {
+    out property <color> paper: #1f1812; out property <color> text: #f2e8d8; out property <color> second: #c4b5a0;
+}
+export struct Reading { value: string, status: string, age: string, limits: string }
+
+component Small inherits Text { font-size: 26px; color: Ink.second; }
+
+component Tile inherits Rectangle {
+    in property <Reading> r; in property <string> label; in property <string> unit; in property <color> tint; in property <bool> main;
+    property <bool> live: r.status == "valid" || r.status == "questionable";
+    property <color> c: live ? tint : Ink.second;
+    property <length> side: root.main ? 364px : 158px;
+    // a value that is no longer current is dimmed and carries its age; a missing one is never a number (DAT-02, DAT-03)
+    if root.main: Text { x: 6px; y: 4px; height: 150px; vertical-alignment: center; text: root.r.value; font-size: 186px; font-weight: 700; color: root.c; }
+    if !root.main: Text { x: 6px; y: 0; height: 96px; vertical-alignment: center; text: root.r.value; font-size: 83px; font-weight: 700; color: root.c; }
+    if root.main: Text { x: root.side; y: 14px; text: root.label; font-size: 33px; font-weight: 700; color: root.tint; }
+    if !root.main: Text { x: root.side; y: 8px; text: root.label; font-size: 26px; font-weight: 700; color: root.tint; }
+    Small { x: root.side; y: root.main ? 58px : 38px; text: root.unit; }
+    Small { x: root.side; y: root.main ? 110px : 68px; color: root.r.age != "" ? Ink.text : Ink.second;
+        text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; }
+}
+component Button inherits Rectangle {
+    in property <string> top; in property <string> bottom; in property <bool> on: true; in property <bool> pointed;
+    callback clicked;
+    border-radius: 14px; border-width: root.pointed ? 9px : 3px; border-color: root.pointed ? #a99be8 : root.on ? Ink.text : #5a4e42;
+    background: touch.pressed && root.on ? #6b5d4d : #33291f;
+    Text { y: 34px; width: 100%; horizontal-alignment: center; text: root.top; font-size: 33px; font-weight: 700; color: root.on ? Ink.text : #8a7b69; }
+    Small { y: 84px; width: 100%; horizontal-alignment: center; text: root.bottom; }
+    touch := TouchArea { clicked => { if (root.on) { root.clicked(); } } }
+}
+
+export component Monitor inherits Window {
+    width: 480px; height: 800px; background: Ink.paper; default-font-family: "B612";
+    in property <Reading> hr; in property <Reading> spo2; in property <Reading> resp;
+    in property <string> clock; in property <string> scenario; in property <bool> beat; in property <bool> hub-ok: true; in property <string> source: "sim";
+    in property <int> alarm-id; in property <string> priority; in property <string> phase; in property <int> more; in property <bool> blink-on: true;
+    in property <int> pause-left;
+    in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
+    in property <string> proposal;
+    callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
+
+    Rectangle { y: 0; height: 72px; background: #3b3f5c;
+        Text { y: 5px; width: 100%; horizontal-alignment: center; font-size: 26px; color: white;
+            text: root.source == "sim" ? (Tr.fi ? "DEMO – SIMULOITU DATA" : "DEMO – SIMULATED DATA") : root.source == "replay" ? (Tr.fi ? "DEMO – TALLENNETTU DATA" : "DEMO – RECORDED DATA") : (Tr.fi ? "DEMO – ANTURIDATA" : "DEMO – SENSOR DATA"); }
+        Text { y: 36px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "EI KLIINISEEN KÄYTTÖÖN" : "NOT FOR CLINICAL USE"; font-size: 26px; color: white; }
+        TouchArea { clicked => { root.next-scenario(); } }
+    }
+    Small { x: 10px; y: 84px; text: "DEMO-0001"; color: Ink.text; }
+    Small { x: 170px; y: 84px; text: root.scenario; }
+    // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
+    Small { x: 322px; y: 84px; text: !root.ai-on ? "–" : root.ai-here ? "AI" : ""; color: #a99be8; }
+    TouchArea { x: 160px; y: 72px; width: 320px; height: 56px; clicked => { root.ai-switch(!root.ai-on); } }
+    Small { x: 376px; y: 84px; text: root.clock; color: Ink.text; }
+    Rectangle { x: 456px; y: 92px; width: 14px; height: 14px; border-radius: 7px; background: root.beat && root.hub-ok ? Ink.text : #5a4e42; }
+
+    // alarm area: filled red, yellow and cyan are used nowhere else (COL-08)
+    property <bool> alarm: root.alarm-id != 0;
+    property <color> field: root.priority == "high" ? #b00020 : root.priority == "medium" ? #ffd400 : #00c8dc;
+    property <color> letters: root.priority == "high" ? white : black;
+    if root.alarm || !root.hub-ok: Rectangle { x: 4px; y: 130px; width: 472px; height: 96px; border-width: 3px; border-color: white;
+        property <bool> filled: root.phase != "active" || root.blink-on || !root.hub-ok;
+        background: !root.hub-ok ? #b00020 : self.filled ? root.field : Ink.paper;
+        property <color> ink: !root.hub-ok ? white : self.filled ? root.letters : white;
+        Text { x: 14px; y: 8px; font-size: 33px; font-weight: 700; color: parent.ink;
+            text: !root.hub-ok ? (Tr.fi ? "!!! Ei mittaustietoa" : "!!! No data") : (root.priority == "high" ? "!!! " : root.priority == "medium" ? "!! " : "! ") + Tr.alarm(root.alarm-id); }
+        Text { x: 14px; y: 56px; font-size: 26px; color: parent.ink;
+            text: !root.hub-ok ? (Tr.fi ? "Mittausprosessi ei vastaa" : "Measuring process is silent")
+                : (root.phase == "acknowledged" ? (Tr.fi ? "✓ Kuitattu" : "✓ Acknowledged") : root.phase == "latched" ? (Tr.fi ? "Päättyi, kuittaa nähdyksi" : "Ended, confirm as seen") : root.priority == "high" ? (Tr.fi ? "Korkea" : "High") : root.priority == "medium" ? (Tr.fi ? "Keskitaso" : "Medium") : (Tr.fi ? "Matala" : "Low"))
+                + (root.more > 0 ? "  (+" + root.more + ")" : ""); }
+    }
+    if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
+
+    Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: Tr.fi ? "Syke" : "HR"; unit: "/min"; tint: #6fe08a; }
+    Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: "%"; tint: #9dbbff; }
+    Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
+    Small { x: 10px; y: 489px; text: Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
+    Small { x: 330px; y: 489px; text: Tr.fi ? "12,5 mm/s" : "12.5 mm/s"; }
+    // y 520–647: trace, drawn outside Slint
+
+    // The agent has only the trace area: values, alarms and buttons stay uncovered (UI-02, AI-13).
+    if root.ai-text != "" && root.proposal == "": Rectangle { x: 4px; y: 488px; width: 472px; height: 160px; background: #2b2540; border-color: #a99be8; border-width: 3px; border-radius: 8px;
+        Text { x: 12px; y: 4px; text: Tr.fi ? "Tekoälyn tuottama, voi olla väärin" : "AI-generated, may be wrong"; font-size: 26px; font-weight: 700; color: #cfc6f5; }
+        Text { x: 12px; y: 36px; width: 448px; height: 120px; text: root.ai-text; font-size: 26px; color: white; wrap: word-wrap; overflow: elide; }
+        TouchArea { clicked => { root.dismiss(); } }
+    }
+    if root.proposal != "": Rectangle { x: 4px; y: 488px; width: 472px; height: 160px; background: #2b2540; border-color: #a99be8; border-width: 3px; border-radius: 8px;
+        Text { x: 12px; y: 2px; width: 448px; height: 60px; text: (Tr.fi ? "Tekoäly ehdottaa: " : "AI proposes: ") + root.proposal; font-size: 26px; color: white; wrap: word-wrap; overflow: elide; }
+        for yes in [true, false]: Rectangle { x: yes ? 10px : 251px; y: 62px; width: 211px; height: 94px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: t.pressed ? #6b5d4d : #33291f;
+            Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Tallenna" : "Store") : (Tr.fi ? "Hylkää" : "Reject"); font-size: 33px; font-weight: 700; color: Ink.text; }
+            t := TouchArea { clicked => { root.decide(yes); } } }
+    }
+
+    Button { x: 10px; y: 651px; width: 205px; height: 145px; on: root.alarm && root.phase != "acknowledged" && root.hub-ok;
+        top: Tr.fi ? "Kuittaa" : "Confirm"; bottom: root.phase == "latched" ? (Tr.fi ? "nähdyksi" : "as seen") : (Tr.fi ? "tämä hälytys" : "this alarm"); pointed: root.highlight == "acknowledge" && self.on; clicked => { root.acknowledge(); } }
+    Button { x: 265px; y: 651px; width: 205px; height: 145px; on: root.hub-ok;
+        top: root.pause-left > 0 ? (Tr.fi ? "Ääni päälle" : "Sound on") : (Tr.fi ? "Äänitauko" : "Pause sound"); bottom: root.pause-left > 0 ? (Tr.fi ? "tauko " : "paused ") + root.pause-left + " s" : "2 min"; pointed: root.highlight == "pause_audio" && self.on; clicked => { root.audio(); } }
+}

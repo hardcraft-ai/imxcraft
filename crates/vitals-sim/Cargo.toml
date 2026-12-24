@@ -1,0 +1,9 @@
+[package]
+name = "vitals-sim"
+description = "Deterministic vital-sign simulator with demo scenarios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vitals-core = { path = "../vitals-core" }

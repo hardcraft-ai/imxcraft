@@ -1,0 +1,15 @@
+[package]
+name = "monitor-ui"
+description = "Touch screen of the demo monitor; shows what hubd says and computes no alarms itself"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+panel = { path = "../panel" }
+hub-ipc = { path = "../hub-ipc" }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+
+[build-dependencies]
+slint-build = "1.19"

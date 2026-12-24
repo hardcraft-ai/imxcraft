@@ -1,0 +1,12 @@
+[package]
+name = "hubd"
+description = "Measuring process of the demo monitor: source, alarm engine, alarm sound, log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vitals-core = { path = "../vitals-core" }
+vitals-sim = { path = "../vitals-sim" }
+hub-ipc = { path = "../hub-ipc" }
+libc = "0.2"

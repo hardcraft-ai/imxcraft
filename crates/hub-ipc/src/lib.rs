@@ -1,0 +1,128 @@
+//! Protocol of `hubd`. Two sockets with different rights, both under `/run/imxcraft/`:
+//! `ui.sock` is the person at the device. `agent.sock` may read, write text into its own panel, propose notes that
+//! a person decides on the device, and start simulator scenarios. `source.sock` is where a sensor adapter, a separate
+//! program, delivers measurements when `hubd` runs with `--source external`.
+use serde::{Deserialize, Serialize};
+use std::{io::{self, Read, Write}, os::unix::net::UnixStream};
+
+pub const DIR: &str = "/run/imxcraft";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FromHub {
+    State(State),
+    /// Samples 0..1000. A jump in `seq` is a gap.
+    Wave { kind: String, start_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
+    Refused { why: String },
+    /// An agent's request was carried out.
+    Done { id: Option<u32> },
+    Rules { rules: Vec<Rule> },
+    /// Buckets of `step_s` seconds, oldest first; an empty bucket has no numbers.
+    Trend { name: String, step_s: u32, buckets: Vec<Bucket> },
+    /// To the screen: save the picture to [`SHOT`], then answer `ShotDone`.
+    TakeShot, ShotReady,
+}
+pub const SHOT: &str = "/run/imxcraft/screen.ppm";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Rule { pub id: u16, pub param: Option<String>, pub test: String, pub limit: Option<f32>, pub unit: Option<String>, pub delay_s: f32, pub priority: String, pub technical: bool }
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Bucket { pub ago_s: u32, pub n: u32, pub min: Option<f32>, pub mean: Option<f32>, pub max: Option<f32> }
+/// What an AI agent has on the screen. Always labelled there as produced by an AI (AI-14).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AgentView {
+    pub enabled: bool, pub client: Option<String>,
+    pub text: Option<String>, pub model: Option<String>, pub text_at_ms: u64,
+    pub highlight: Option<String>, pub proposal: Option<Proposal>,
+    /// Last decided proposal and `accepted`, `rejected` or `expired`.
+    pub decided: Option<(u32, String)>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Proposal { pub id: u32, pub text: String }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct State {
+    /// Hub time, and the same moment on `CLOCK_MONOTONIC`.
+    pub now_ms: u64, pub mono_ms: u64,
+    /// `sim`, `replay` or `live`; set by the source, never by a user interface (MOD-04).
+    pub source: String, pub source_version: String, pub hub_version: String,
+    pub scenario: Option<String>, pub link: bool,
+    pub values: Vec<Value>, pub alerts: Vec<Alert>,
+    pub sound: Option<String>, pub lamp: Option<String>, pub lamp_flashing: bool,
+    pub audio_pause_left_s: Option<u32>,
+    #[serde(default)] pub agent: AgentView,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Value {
+    pub name: String, pub unit: String, pub mdc: Option<u32>,
+    /// `not_measured`, `valid`, `questionable`, `stale`, `sensor_off`, `invalid` or `too_old`. Only the first
+    /// three after `not_measured` come with a value.
+    pub status: String, pub value: Option<f32>, pub age_ms: Option<u64>,
+    pub low: Option<f32>, pub high: Option<f32>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub id: u16, pub priority: String, pub technical: bool,
+    /// `active`, `acknowledged` or `latched`.
+    pub phase: String, pub since_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToHub {
+    // person at the device
+    Alive, Acknowledge { id: u16 }, PauseAudio, ResumeAudio,
+    AgentEnabled { on: bool }, DismissText, Decide { id: u32, accept: bool }, ShotDone,
+    // both, simulator only
+    Scenario { id: String },
+    // agent
+    Hello { client: String, session: String },
+    /// Audit entry before every tool call (LOG-06).
+    Tool { name: String, args: String },
+    Say { model: String, text: String }, ClearText, Highlight { control: String }, Propose { text: String },
+    GetRules, GetTrend { name: String, seconds: u32 }, Shot,
+}
+
+pub const SOURCE_PROTOCOL: u32 = 1;
+/// From a sensor adapter. Ages are relative, so that the adapter needs no common clock.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FromSource {
+    /// First message; another protocol number is refused (HAL-03).
+    Hello { protocol: u32, name: String, version: String },
+    /// `name`: HR, SpO2, RESP, TEMP. `validity`: valid, questionable, invalid, sensor_off.
+    Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
+    /// `kind`: ecg, ppg, resp. Samples 0..1000 for display; `age_ms` is the age of the first one.
+    Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
+    /// Radio link between sensors and hub.
+    Link { up: bool },
+}
+
+/// One end of a connection; never blocks.
+pub struct Peer { s: UnixStream, buf: Vec<u8>, pub open: bool }
+impl Peer {
+    pub fn new(s: UnixStream) -> io::Result<Peer> { s.set_nonblocking(true)?; Ok(Peer { s, buf: vec![], open: true }) }
+    pub fn connect(name: &str) -> io::Result<Peer> { Peer::new(UnixStream::connect(format!("{DIR}/{name}"))?) }
+    /// A reader too slow to take a whole message is dropped: it must never hold up the alarm engine.
+    pub fn send<T: Serialize>(&mut self, m: &T) {
+        let mut b = serde_json::to_vec(m).expect("plain data"); b.push(b'\n');
+        if !matches!(self.s.write(&b), Ok(n) if n == b.len()) { self.open = false; }
+    }
+    pub fn receive<T: for<'a> Deserialize<'a>>(&mut self) -> Vec<T> {
+        let mut b = [0u8; 16384];
+        loop { match self.s.read(&mut b) { Ok(0) => { self.open = false; break } Ok(n) => self.buf.extend(&b[..n]), Err(e) if e.kind() == io::ErrorKind::WouldBlock => break, Err(_) => { self.open = false; break } }
+            if self.buf.len() > 1 << 20 { self.open = false; self.buf.clear(); break } }
+        let Some(end) = self.buf.iter().rposition(|&c| c == b'\n') else { return vec![] };
+        let rest = self.buf.split_off(end + 1);
+        let lines = std::mem::replace(&mut self.buf, rest);
+        lines.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn documented_adapter_messages_parse() {
+        for l in [r#"{"t":"hello","protocol":1,"name":"x","version":"1"}"#, r#"{"t":"metric","name":"HR","value":72,"validity":"valid"}"#, r#"{"t":"metric","name":"HR","value":null,"validity":"sensor_off","age_ms":5}"#, r#"{"t":"wave","kind":"ecg","period_us":4000,"seq":1,"samples":[1,2]}"#, r#"{"t":"link","up":false}"#] { serde_json::from_str::<FromSource>(l).unwrap(); }
+    }
+}

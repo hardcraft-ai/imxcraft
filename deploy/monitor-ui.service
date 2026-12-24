@@ -1,0 +1,12 @@
+[Unit]
+Description=imxCraft touch screen (demo)
+After=hubd.service
+# The display driver may load after us: keep trying, never give up
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/bin/monitor-ui --lang fi
+Restart=always
+RestartSec=1
+MemoryMax=64M
+[Install]
+WantedBy=multi-user.target
