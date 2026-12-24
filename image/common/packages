@@ -1,0 +1,5 @@
+systemd systemd-sysv systemd-timesyncd udev dbus kmod
+openssh-server ca-certificates curl
+linux-image-armmp initramfs-tools busybox-static
+e2fsprogs fdisk iproute2 iputils-ping usbutils i2c-tools gpiod
+nano less htop python3

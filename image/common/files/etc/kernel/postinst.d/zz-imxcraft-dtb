@@ -1,0 +1,8 @@
+#!/bin/sh
+# A board that uses a device tree of Debian's kernel gets it again with every kernel. The place differs between kernel versions.
+[ -r /etc/imxcraft/image ] || exit 0
+. /etc/imxcraft/image
+[ -n "$DTB" ] || exit 0
+F=$(find "/usr/lib/linux-image-$1" "/usr/lib/modules/$1/dtb" -name "$DTB" 2>/dev/null | head -1)
+[ -n "$F" ] || { echo "device tree $DTB is not in kernel $1"; exit 1; }
+install -m 644 "$F" "/boot/$NAME.dtb"

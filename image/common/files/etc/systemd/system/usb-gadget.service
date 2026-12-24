@@ -1,0 +1,11 @@
+[Unit]
+Description=USB network and serial console to the computer at the other end of the cable
+After=systemd-modules-load.service systemd-udevd.service
+Before=network-pre.target
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/usb-gadget
+[Install]
+WantedBy=multi-user.target

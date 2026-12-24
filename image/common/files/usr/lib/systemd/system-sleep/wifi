@@ -1,0 +1,10 @@
+#!/bin/sh
+# A connection cut by sleep counts as a failure, and wpa_supplicant then avoids the access point for minutes. So the link is
+# dropped on purpose before sleep, and the avoid list is cleared after waking.
+[ -e /sys/class/net/wlan0 ] || exit 0
+w() { timeout 2 wpa_cli -i wlan0 "$@" >/dev/null 2>&1; }
+case "$1" in
+pre) w disconnect ;;
+post) w bssid_ignore clear; w enable_network all; w reconnect ;;
+esac
+exit 0

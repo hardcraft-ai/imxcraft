@@ -1,0 +1,8 @@
+#!/bin/sh
+# Grows the partition only if more than 16 MB is free behind it, so the partition table is written once. The file system
+# itself is grown by systemd (x-systemd.growfs in fstab).
+P=$(basename "$(readlink -f "$(findmnt -no SOURCE /)")"); S=/sys/class/block/$P
+[ -e "$S/partition" ] || exit 0
+N=$(cat "$S/partition"); D=$(basename "$(readlink -f "$S/..")")
+[ $(( $(cat "/sys/class/block/$D/size") - $(cat "$S/start") - $(cat "$S/size") )) -gt 32768 ] || exit 0
+echo ', +' | sfdisk -q --no-reread --no-tell-kernel -N "$N" "/dev/$D" && partx -u -n "$N" "/dev/$D"

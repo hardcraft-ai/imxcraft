@@ -1,0 +1,22 @@
+#!/bin/busybox sh
+# First program of the build machine (QEMU "virt"): mounts the image being built and runs stage2.sh inside it.
+/bin/busybox mkdir -p /bin /sbin /usr/bin /usr/sbin /proc /sys /dev /mnt; /bin/busybox --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+for m in $(cat /modules.list); do modprobe $m; done
+disk() { for d in /sys/block/vd*; do [ "$(cat $d/serial)" = $1 ] && echo /dev/${d##*/}; done; }
+i=0; while [ -z "$(disk image)" -o -z "$(disk inputs)" ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+R=99
+if mount -t ext4 -o noatime $(disk image) /mnt; then
+  ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
+  if [ -x /mnt/debootstrap/debootstrap ]; then chroot /mnt /debootstrap/debootstrap --second-stage; fi
+  mkdir -p /mnt/image /mnt/proc /mnt/sys /mnt/dev
+  mount -t tmpfs tmpfs /mnt/image; tar x -C /mnt/image -f $(disk inputs)
+  mount -t proc proc /mnt/proc; mount -t sysfs sys /mnt/sys; mount --bind /dev /mnt/dev; mkdir -p /mnt/dev/pts; mount -t devpts devpts /mnt/dev/pts
+  echo nameserver 10.0.2.3 > /mnt/etc/resolv.conf
+  chroot /mnt /bin/bash /image/stage2.sh; R=$?
+  sync; umount /mnt/image; rmdir /mnt/image
+  umount /mnt/dev/pts; umount /mnt/dev; umount /mnt/sys; umount /mnt/proc; umount /mnt || { echo "image still busy"; R=98; }
+fi
+echo "IMAGE-RESULT $R"; sync; poweroff -f

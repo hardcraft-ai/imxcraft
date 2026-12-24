@@ -1,0 +1,18 @@
+#!/bin/sh
+# USB device: network (usb0, 192.168.77.1) and serial console (ttyGS0). Does nothing on a board without a USB device port.
+set -e
+PRODUCT=imxCraft; [ -r /etc/default/usb-gadget ] && . /etc/default/usb-gadget
+modprobe -a libcomposite usb_f_ncm usb_f_acm
+i=0; while [ -z "$(ls /sys/class/udc)" ]; do i=$((i+1)); [ $i -lt 30 ] || { echo "no USB device port"; exit 0; }; sleep 1; done
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/imxcraft; [ -d $G ] && exit 0
+mkdir -p $G; cd $G
+echo 0x1d6b > idVendor; echo 0x0104 > idProduct; echo 0x0200 > bcdUSB
+echo 0xef > bDeviceClass; echo 2 > bDeviceSubClass; echo 1 > bDeviceProtocol
+S=$(cat /sys/devices/soc0/serial_number 2>/dev/null || cat /etc/machine-id)
+mkdir -p strings/0x409; echo "${VENDOR:-Homeros}" > strings/0x409/manufacturer; echo "$PRODUCT" > strings/0x409/product; echo "$(cat /etc/hostname)-$S" > strings/0x409/serialnumber
+mkdir -p functions/ncm.usb0 functions/acm.gs0 configs/c.1
+H=$(echo "$S" | md5sum | cut -c1-8 | sed 's/../:&/g')
+echo "02$H:01" > functions/ncm.usb0/dev_addr; echo "02$H:02" > functions/ncm.usb0/host_addr
+ln -s functions/ncm.usb0 configs/c.1/; ln -s functions/acm.gs0 configs/c.1/
+ls /sys/class/udc | head -1 > UDC

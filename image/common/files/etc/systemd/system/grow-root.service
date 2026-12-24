@@ -1,0 +1,11 @@
+[Unit]
+Description=Grow the root partition to the size of the card
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=systemd-growfs-root.service local-fs.target shutdown.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/grow-root
+[Install]
+WantedBy=local-fs.target
