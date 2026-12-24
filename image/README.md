@@ -7,6 +7,9 @@ which is also used to try the finished image.
     image/build.sh ~/myboard/debian [--local ~/.config/imxcraft/myboard]
     image/test-qemu.sh ~/.cache/imxcraft-image/out/myboard/myboard-disk.img      # i.MX 6UL/6ULL boards
 
+From a Mac: `image/build-mac.sh LINUX_HOST BOARD_DIR ...`. The Linux machine prepares and finishes the image, the Mac runs the emulator;
+an Apple M4 needs 7-15 minutes per board, plus about 15 once for each snapshot. An old PC takes several times longer.
+
 Needed: `gcc` (for `cpp`), `fakeroot`, `rsync`, `curl`, `xz`, `e2fsprogs`, `kmod`, `cpio`. QEMU and `dtc` are fetched to the cache if missing.
 
 ## Board directory (in the board's own repository)

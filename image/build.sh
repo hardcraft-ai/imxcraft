@@ -11,6 +11,12 @@ MIRROR=https://snapshot.debian.org/archive/debian/$SNAPSHOT
 step() { echo "== $(date +%T) $*"; }
 
 vm() { # image inputs.tar
+  if [ -n "${IMXCRAFT_VM_REMOTE:-}" ]; then # build-mac.sh runs the emulator and brings the image and the log back
+    rm -f "$W/vm.done"; echo "VM-REQUEST $BASE.d $1 $2 $W"
+    until [ -e "$W/vm.done" ]; do sleep 1; done
+    grep -aq '^IMAGE-RESULT 0' "$W/vm.log" || { tail -40 "$W/vm.log"; echo "failed, whole log: $W/vm.log"; exit 1; }
+    return
+  fi
   nice -n 10 bash -c '. "$0"; qemu "$@"' "$HERE/host-tools.sh" -M virt -cpu cortex-a15 -smp 3 -m 2048 -nographic -no-reboot \
     -kernel "$BASE.d/vmlinuz" -initrd "$BASE.d/initrd" -append 'console=ttyAMA0 loglevel=4 panic=5' \
     -drive "file=$1,format=raw,if=none,id=a,cache=unsafe,discard=unmap" -device virtio-blk-device,drive=a,serial=image \
@@ -78,11 +84,12 @@ dts() {
 
 KEY=$(cat "$HERE/common/packages" "$HERE/vm-init" <(sed "/^fi$/q" "$HERE/stage2.sh"; echo "$SNAPSHOT") | sha256sum | cut -c1-12); BASE=$CACHE/base-$KEY
 [ -e "$BASE.img" ] || base
-mkdir -p "$W/in/board"
+mkdir -p "$W/in/board" "$W/in/copy"
 rev() { git -C "$1" describe --always --dirty 2>/dev/null || cat "$1/.revision" 2>/dev/null || echo unknown; }
 { echo MODE=board; printf 'REVISION=%q\n' "imxcraft $(rev "$HERE"), board $(rev "$BOARD")"; for v in SNAPSHOT NAME HOSTNAME PRODUCT DTB CMDLINE SERVICES DEV_CONSOLE KERNEL; do printf '%s=%q\n' $v "${!v}"; done; } > "$W/in/vars"
 cp "$HERE/stage2.sh" "$W/in/"; cp -r "$HERE/common" "$W/in/"
 for f in packages files modules setup.sh; do [ ! -e "$BOARD/$f" ] || cp -rL "$BOARD/$f" "$W/in/board/"; done
+if [ -d "$BOARD/.copy" ]; then cp -r "$BOARD/.copy/." "$W/in/copy/"; COPY=; fi # collected by build-mac.sh
 for c in $COPY; do mkdir -p "$W/in/copy$(dirname "${c#*:}")"; cp -L "$BOARD/${c%%:*}" "$W/in/copy${c#*:}"; done
 [ -z "$LOCAL" ] || cp -r "$LOCAL" "$W/in/local"
 [ -z "$DTS" ] || { step "device tree"; dts; }

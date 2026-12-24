@@ -32,9 +32,9 @@ P=; [ ! -f $B/packages ] || P=$(sed 's/#.*//' $B/packages)
 [ -z "$P" ] || apt-get -qy install $P
 V=$(readlink /vmlinuz); V=${V#*vmlinuz-}
 
-cp -r --preserve=mode /image/common/files/. /
-[ ! -d $B/files ] || cp -r --preserve=mode $B/files/. /
-[ ! -d /image/copy ] || cp -r --preserve=mode /image/copy/. /
+# Files only: copying a directory would give its mode to /etc and others
+put() { [ -d "$1" ] || return 0; (cd "$1"; find . -type f -o -type l | while read -r f; do mkdir -p "/$(dirname "$f")"; cp -d --preserve=mode "$f" "/$f"; done); }
+put /image/common/files; put $B/files; put /image/copy
 [ "$DEV_CONSOLE" = yes ] || rm -f /etc/systemd/system/serial-getty@ttyGS0.service.d/login.conf
 
 echo "$HOSTNAME" > /etc/hostname
@@ -64,16 +64,19 @@ fi
 systemctl enable systemd-networkd usb-gadget grow-root serial-getty@ttyGS0 $SERVICES
 systemctl disable systemd-networkd-wait-online || true
 [ ! -f $B/setup.sh ] || bash $B/setup.sh
-if [ -d /image/local ]; then cp -r --preserve=mode /image/local/. /; [ ! -d /root/.ssh ] || chmod -R go= /root/.ssh; fi
+put /image/local; [ ! -d /root/.ssh ] || chmod -R go= /root/.ssh
 update-initramfs -u -k "$V"
 
 # Nothing that must differ between boards stays in the image: SSH host keys and machine-id are made at the first start
 apt-get clean; find /var/lib/apt/lists -type f -delete; find /var/log -type f -delete
 rm -f /etc/ssh/ssh_host_* /var/lib/dkms/mok.* /usr/sbin/policy-rc.d /etc/dpkg/dpkg.cfg.d/build /etc/apt/apt.conf.d/99build /var/lib/systemd/random-seed /var/lib/dbus/machine-id
 : > /etc/machine-id
+for l in /vmlinuz.old /initrd.img.old; do [ -e $l ] || rm -f $l; done
 echo "deb http://deb.debian.org/debian trixie main non-free-firmware
 deb http://deb.debian.org/debian trixie-updates main non-free-firmware
 deb http://security.debian.org/debian-security trixie-security main non-free-firmware" > /etc/apt/sources.list
 [ "$KERNEL" != backports ] || echo "deb http://deb.debian.org/debian trixie-backports main non-free-firmware" >> /etc/apt/sources.list
 printf 'nameserver 9.9.9.9\nnameserver 1.1.1.1\n' > /etc/resolv.conf
+/usr/lib/systemd/systemd-update-done # otherwise the first start rebuilds the library cache, which is slow on a small board
 dpkg-query -W -f '${Package} ${Version}\n' > /etc/imxcraft/packages
+[ "$(stat -c '%a%u' / /etc /etc/systemd/system /usr/local/bin /boot /root | xargs)" = "7550 7550 7550 7550 7550 7000" ] || { echo "wrong directory modes:"; stat -c '%a %u %n' / /etc /etc/systemd/system /usr/local/bin /boot /root; exit 1; }
