@@ -1,0 +1,15 @@
+[package]
+name = "display-bench"
+description = "Measures how smoothly a board without a GPU can draw a live instrument screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+libc = "0.2"
+# only to switch on run-time lookup of fontconfig, so that nothing links to C libraries
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "1.19"

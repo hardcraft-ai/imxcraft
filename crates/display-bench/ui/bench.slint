@@ -1,0 +1,27 @@
+import "../../../fonts/B612-Regular.ttf";
+import "../../../fonts/B612-Bold.ttf";
+
+component Value inherits Rectangle {
+    in property <string> label; in property <string> value; in property <string> unit; in property <color> tint; in property <bool> large;
+    Text { x: 12px; y: 6px; text: root.label; font-size: 26px; color: root.tint; }
+    Text { x: root.width - self.width - 12px; y: 6px; text: root.unit; font-size: 26px; color: #c4b5a0; }
+    // embedded fonts are rasterised at build time: every size must be a literal
+    if root.large: Text { x: 12px; y: 20px; text: root.value; font-size: 180px; font-weight: 700; color: root.tint; }
+    if !root.large: Text { x: 12px; y: 30px; text: root.value; font-size: 83px; font-weight: 700; color: root.tint; }
+}
+export component Bench inherits Window {
+    width: 480px; height: 800px; background: #1f1812; default-font-family: "B612";
+    in property <string> hr: "72"; in property <string> spo2: "97"; in property <string> resp: "16"; in property <string> clock;
+    in property <bool> alarm;
+    Rectangle { y: 0; height: 72px; background: #3b3f5c;
+        Text { y: 6px; width: 100%; horizontal-alignment: center; text: "DEMO – SIMULATED DATA"; font-size: 26px; color: white; }
+        Text { y: 36px; width: 100%; horizontal-alignment: center; text: "NOT FOR CLINICAL USE"; font-size: 26px; color: white; } }
+    Text { x: 12px; y: 82px; text: "DEMO-0001"; font-size: 26px; color: #f2e8d8; }
+    Text { x: 350px; y: 82px; text: root.clock; font-size: 26px; color: #f2e8d8; }
+    Rectangle { x: 4px; y: 120px; width: 472px; height: 72px; visible: root.alarm; background: #ffd400; border-color: white; border-width: 3px;
+        Text { x: 14px; y: 14px; text: "!! SpO₂ low"; font-size: 33px; font-weight: 700; color: black; } }
+    Value { x: 0; y: 196px; width: 480px; height: 200px; label: "HR"; unit: "/min"; value: root.hr; tint: #6fe08a; large: true; }
+    Value { x: 0; y: 400px; width: 240px; height: 116px; label: "SpO₂"; unit: "%"; value: root.spo2; tint: #9dbbff; }
+    Value { x: 240px; y: 400px; width: 240px; height: 116px; label: "RESP"; unit: "/min"; value: root.resp; tint: #f4f1ea; }
+    // y 520–800: three traces, drawn by the wave rasteriser outside Slint
+}

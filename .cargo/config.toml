@@ -1,0 +1,5 @@
+# Static musl binaries: no C toolchain or sysroot needed on the build machine.
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+# Cortex-A8 (i.MX53) is the common subset: the same binary runs on Cortex-A7 (i.MX6ULL, i.MX7), NEON included
+rustflags = ["-C", "target-cpu=cortex-a8", "-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"]
