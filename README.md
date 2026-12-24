@@ -1,6 +1,6 @@
 # imxCraft
 
-imxCraft is part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
+[imxCraft](https://hardcraft.ai/imxcraft/) is part of [Hardcraft](https://hardcraft.ai): open bench tools for embedded developers, designed with AI.
 
 A development platform for small instruments on NXP i.MX boards running plain Debian (armhf): one static Rust
 binary per program, no GPU, no C toolchain on the build machine. Targets: i.MX7 (Cortex-A7), i.MX6ULL (Cortex-A7),
