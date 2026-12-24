@@ -15,6 +15,8 @@ pub enum Condition {
     Missing(Param),
     /// Sensor-to-hub radio link is down (ALM-27).
     LinkDown,
+    /// A fault reported by the host program, for example a user interface that stopped answering (HAL-11).
+    Fault(u8),
 }
 impl Condition {
     pub fn kind(self) -> Kind {
@@ -34,7 +36,7 @@ pub fn demo_rules() -> Vec<Rule> {
         (3, Below(SpO2, 85.0), High, 30_000),
         (4, Below(RespRate, 4.0), High, 120_000), (5, Above(RespRate, 35.0), Medium, 120_000),
         (10, Missing(HeartRate), Medium, 0), (11, Missing(SpO2), Medium, 0), (12, Missing(RespRate), Medium, 0),
-        (13, Missing(Temperature), Low, 0), (20, LinkDown, Medium, 2_000),
+        (13, Missing(Temperature), Low, 0), (20, LinkDown, Medium, 2_000), (21, Fault(FAULT_UI), High, 0),
     ].into_iter().map(|(id, condition, priority, delay_ms)| Rule { id, condition, priority, delay_ms }).collect()
 }
 
@@ -74,6 +76,7 @@ pub enum Actor { DeviceUser, Agent, Remote }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused { NotAtDevice, NoSuchAlarm }
 
+pub const FAULT_UI: u8 = 0;
 pub const AUDIO_PAUSE_MS: Ms = 120_000; // ALM-10
 pub const REMINDER_MS: Ms = 120_000; // ALM-33
 
@@ -82,13 +85,14 @@ pub struct Engine {
     values: BTreeMap<Param, Metric>,
     ageing: Ageing,
     link: bool,
+    faults: u32,
     paused_until: Option<Ms>,
     log: Vec<(Ms, Event)>,
 }
 
 impl Engine {
     pub fn new(rules: Vec<Rule>, ageing: Ageing) -> Self {
-        Engine { rules: rules.into_iter().map(|r| (r, Phase::Clear)).collect(), values: BTreeMap::new(), ageing, link: true, paused_until: None, log: Vec::new() }
+        Engine { rules: rules.into_iter().map(|r| (r, Phase::Clear)).collect(), values: BTreeMap::new(), ageing, link: true, faults: 0, paused_until: None, log: Vec::new() }
     }
 
     pub fn input(&mut self, i: &Input) {
@@ -99,6 +103,9 @@ impl Engine {
             Input::Wave(_) => {}
         }
     }
+
+    /// `n` is below 32.
+    pub fn set_fault(&mut self, n: u8, on: bool) { let b = 1u32 << (n & 31); if on { self.faults |= b } else { self.faults &= !b } }
 
     /// Runs every transition that time or new data has made due. Call at least every 100 ms (ALM-32).
     pub fn tick(&mut self, now: Ms) {
@@ -143,6 +150,7 @@ impl Engine {
             Condition::Above(p, l) => { let v = usable(p); (v.map(|v| v > l), v) }
             Condition::Missing(p) => (Some(self.values.contains_key(&p) && usable(p).is_none()), None),
             Condition::LinkDown => (Some(!self.link), None),
+            Condition::Fault(n) => (Some(self.faults & (1 << n) != 0), None),
         }
     }
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=imxCraft touch screen (demo)
+After=hubd.service
+[Service]
+ExecStart=/usr/local/bin/monitor-ui --lang fi
+Restart=always
+RestartSec=1
+MemoryMax=64M
+[Install]
+WantedBy=multi-user.target

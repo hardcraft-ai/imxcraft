@@ -25,6 +25,20 @@ cached RAM; only changed rows are copied to the display. Measured 2026-12-24 on 
 Memory 4.3 MB, first frame 24 ms after start, full repaint 10.5 ms. Not yet measured: a real i.MX6ULL or i.MX53,
 touch, Slint's own display back ends.
 
+## Demo monitor
+
+`sh deploy/deploy.sh root@board` builds and installs two services. **Simulated data, not for clinical use.**
+
+- `hubd` owns values, limits, alarm engine, alarm sound and log. It runs on without a screen, and raises an alarm if
+  the screen stops answering for two seconds.
+- `monitor-ui` shows what `hubd` says and sends touches back. Tap the top banner for the next simulated scenario.
+- `hubctl state | scenario ID | watch 20 | ack ID` on the board uses an agent's rights: it may read and start
+  simulator scenarios; acknowledging is refused.
+
+Crates: `vitals-core` (model and alarm engine, no dependencies), `vitals-sim` (repeatable patient), `hub-ipc` (messages),
+`panel` (display, touch, traces). Both services together with everything else on the board: 2.4 % of the two i.MX7
+cores during a high alarm, about 2 MB of memory. Not measured: delay from condition to sound, alarm lamp hardware.
+
 ## Licences
 
 Code: Apache-2.0. Slint is used under GPLv3, so a distributed binary that contains it is GPLv3 as a whole.
