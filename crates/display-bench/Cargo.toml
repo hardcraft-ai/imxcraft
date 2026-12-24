@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "display-bench"
 description = "Measures how smoothly a board without a GPU can draw a live instrument screen"

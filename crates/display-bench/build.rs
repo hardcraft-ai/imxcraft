@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 fn main() {
     // musl has dlopen in libc itself; an empty libdl.a satisfies crates that ask for -ldl
     let out = std::env::var("OUT_DIR").unwrap();

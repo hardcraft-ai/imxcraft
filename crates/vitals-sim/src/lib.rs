@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Simulated patient. The same seed and scenario always give the same data (HAL-08).
 #![forbid(unsafe_code)]
 use vitals_core::{Adapter, Input, Metric, Ms, Param, Source, Validity, WaveChunk, WaveKind};

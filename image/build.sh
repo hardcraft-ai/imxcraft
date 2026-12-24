@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # build.sh BOARD_DIR [--local DIR] [--out DIR] – Debian image for one i.MX board. Linux x86-64, no root needed.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/host-tools.sh"

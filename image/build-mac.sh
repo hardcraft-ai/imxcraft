@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # build-mac.sh LINUX_HOST BOARD_DIR [--local DIR] [--out DIR] – the same build from a Mac: files are prepared on the Linux machine
 # over SSH, the slow emulated part runs here. An Apple M chip emulates Arm many times faster than an old PC.
 set -euo pipefail; export COPYFILE_DISABLE=1

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "monitor-ui"
 description = "Touch screen of the demo monitor; shows what hubd says and computes no alarms itself"

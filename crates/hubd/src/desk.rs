@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! What an AI agent may put on the screen, and how a person decides about it.
 use hub_ipc::{AgentView, Proposal};
 

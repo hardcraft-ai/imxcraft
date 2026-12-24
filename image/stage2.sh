@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Runs inside the image, on emulated Arm. MODE=base: Debian and the common packages. MODE=board: everything of one board.
 set -euo pipefail
 [ "$(uname -m)" = armv7l ] && [ -f /image/vars ] || { echo "only for the build machine"; exit 1; }

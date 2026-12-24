@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "hub-ipc"
 description = "Messages between the measuring process, the screen and other programs: one JSON object per line"

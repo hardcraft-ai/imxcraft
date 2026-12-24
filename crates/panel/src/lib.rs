@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Screen of a small instrument without a GPU.
 //!
 //! Slint draws into cached RAM and only changed rows are copied to display memory, which is slow to read and

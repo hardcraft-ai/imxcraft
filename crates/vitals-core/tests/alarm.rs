@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! One test per row of the alarm state machine in the requirement list; the name carries the number.
 use vitals_core::{Actor::*, Condition::*, Param::*, Phase, Priority::*, *};
 

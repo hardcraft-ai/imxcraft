@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Static musl binaries: no C toolchain or sysroot needed on the build machine.
 [target.armv7-unknown-linux-musleabihf]
 linker = "rust-lld"

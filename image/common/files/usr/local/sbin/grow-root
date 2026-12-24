@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Grows the partition only if more than 16 MB is free behind it, so the partition table is written once. The file system
 # itself is grown by systemd (x-systemd.growfs in fstab).
 P=$(basename "$(readlink -f "$(findmnt -no SOURCE /)")"); S=/sys/class/block/$P

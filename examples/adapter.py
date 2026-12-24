@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """adapter.py [seconds] – smallest possible sensor adapter: a separate program that feeds hubd.
 
 Start hubd with `--source external` first. Replace `measure()` by reading the radio module's serial port; everything

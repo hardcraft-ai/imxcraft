@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! monitor-ui [--lang fi|en] [--fb /dev/fb0]
 //! monitor-ui --render STATE.json OUT.ppm [--lang fi|en] – one picture without a display or a hub
 use hub_ipc::{FromHub, Peer, State, ToHub};

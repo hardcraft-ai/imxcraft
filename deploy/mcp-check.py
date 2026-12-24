@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """mcp-check.py [board] – runs through every tool of the board's MCP server and the things that must be refused."""
 import base64, json, subprocess, sys
 p = subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", f"imxagent@{(sys.argv[1:] or ['192.168.77.1'])[0]}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

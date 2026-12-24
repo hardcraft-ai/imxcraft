@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Measurements from a separate adapter program over `source.sock` (HAL-01).
 use hub_ipc::{FromHub, FromSource, Peer, SOURCE_PROTOCOL};
 use std::os::unix::net::UnixListener;

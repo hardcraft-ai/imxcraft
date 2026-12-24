@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! hubd [--source sim|external] [--volume 0..1] [--log FILE]
 //! Owns values, limits, alarms and sound. Screens and agents only see its state.
 mod desk;

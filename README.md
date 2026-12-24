@@ -2,7 +2,23 @@
 
 A development platform for small instruments on NXP i.MX boards running plain Debian (armhf): one static Rust
 binary per program, no GPU, no C toolchain on the build machine. Targets: i.MX7 (Cortex-A7), i.MX6ULL (Cortex-A7),
-i.MX53 (Cortex-A8). Early work, private until released.
+i.MX53 (Cortex-A8). Early work: the image builder and the demo monitor run on a real i.MX7 board; the i.MX6ULL image has so far
+only been started in an emulator, and i.MX53 has not been tried.
+
+**This is not a medical device.** The demo monitor shows simulated data to exercise the platform. It has not been tested or
+approved for clinical use, and it claims no compliance with any standard.
+
+i.MX is a trademark of NXP. This project is independent of NXP and not endorsed by it.
+
+## What is here
+
+| | |
+|---|---|
+| [`image/`](image/README.md) | builds a Debian image for a board from a small board directory, without root, and tries it in QEMU |
+| `crates/panel` | display, touch and live traces without a GPU, on Slint's software renderer |
+| `crates/` (others), `deploy/` | the demo monitor: alarm engine, simulator, screen, MCP server for AI agents |
+| [`skills/`](skills/) | instructions with which an AI agent builds images, saves power, designs and checks screens |
+| [`docs/requirements.fi.md`](docs/requirements.fi.md) | background study for the monitor, in Finnish |
 
 ## Build and run
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Protocol of `hubd`. Two sockets with different rights, both under `/run/imxcraft/`:
 //! `ui.sock` is the person at the device. `agent.sock` may read, write text into its own panel, propose notes that
 //! a person decides on the device, and start simulator scenarios. `source.sock` is where a sensor adapter, a separate

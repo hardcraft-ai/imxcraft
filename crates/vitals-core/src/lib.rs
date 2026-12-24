@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Vital-sign model and alarm engine for demonstrations. NOT a medical device.
 //!
 //! The crate has no dependencies and needs only `alloc`, so that the same code can later run on a

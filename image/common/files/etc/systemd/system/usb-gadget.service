@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=USB network and serial console to the computer at the other end of the cable
 After=systemd-modules-load.service systemd-udevd.service

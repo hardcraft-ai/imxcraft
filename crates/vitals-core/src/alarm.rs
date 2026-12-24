@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Alarm state machine. Conditions, limits and priorities are data; this file is only the transitions.
 use crate::model::*;
 use alloc::{collections::BTreeMap, vec::Vec};

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! What is measured, and whether it can be trusted.
 use alloc::{string::String, vec::Vec};
 

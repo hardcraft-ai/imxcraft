@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Sourced by the other scripts. QEMU and dtc without root: packages missing from this machine are unpacked into the cache.
 CACHE=${IMXCRAFT_CACHE:-$HOME/.cache/imxcraft-image}; T=$CACHE/tools; mkdir -p "$T"
 if [ ! -e "$T/.done" ]; then

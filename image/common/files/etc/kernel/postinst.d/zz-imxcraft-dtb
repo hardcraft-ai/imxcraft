@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # A board that uses a device tree of Debian's kernel gets it again with every kernel. The place differs between kernel versions.
 [ -r /etc/imxcraft/image ] || exit 0
 . /etc/imxcraft/image

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=imxCraft touch screen (demo)
 After=hubd.service

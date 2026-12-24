@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "mcpd"
 description = "MCP server of the demo monitor: read-only for measurements and alarms"

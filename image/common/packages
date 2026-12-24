@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 systemd systemd-sysv systemd-timesyncd udev dbus kmod
 openssh-server ca-certificates curl
 linux-image-armmp initramfs-tools busybox-static

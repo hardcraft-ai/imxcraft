@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "hubd"
 description = "Measuring process of the demo monitor: source, alarm engine, alarm sound, log"

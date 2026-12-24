@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! mcpd – MCP server of the demo monitor, one process per agent session, over standard input and output.
 //!
 //! It runs as its own user and can only open `agent.sock`. There is no tool that silences, pauses, acknowledges or

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # deploy.sh root@board – builds for Armv7, installs hubd and monitor-ui as services and mcpd for AI agents.
 # Agents log in as imxagent with the same keys as root, and that login can run nothing but mcpd.
 set -e; cd "$(dirname "$0")/.."; T=armv7-unknown-linux-musleabihf

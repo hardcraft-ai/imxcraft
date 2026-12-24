@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! display-bench [seconds] [fb] – three sweeping traces and live numbers on a framebuffer.
 //! Slint draws into cached RAM; only changed rows are copied to (write-combined) display memory.
 use slint::platform::software_renderer::{

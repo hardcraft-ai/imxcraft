@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # A connection cut by sleep counts as a failure, and wpa_supplicant then avoids the access point for minutes. So the link is
 # dropped on purpose before sleep, and the avoid list is cleared after waking.
 [ -e /sys/class/net/wlan0 ] || exit 0

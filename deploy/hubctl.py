@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """hubctl.py state | scenario ID | ack ID | watch SECONDS – talks to hubd with an agent's rights."""
 import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect("/run/imxcraft/agent.sock"); f = s.makefile("r")

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # test-qemu.sh IMAGE-disk.img – starts an i.MX 6 image twice in QEMU (NXP i.MX6UL EVK) and checks it. The image is not changed.
 # QEMU has no 6ULL: the processor and the device tree are those of the 6UL. U-Boot and DDR are not tested. Takes 5-15 minutes on an old PC.
 set -euo pipefail
