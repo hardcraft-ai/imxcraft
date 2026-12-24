@@ -12,6 +12,7 @@ impl Param {
     pub fn name(self) -> &'static str {
         match self { Param::HeartRate => "HR", Param::SpO2 => "SpO2", Param::RespRate => "RESP", Param::Temperature => "TEMP" }
     }
+    pub fn from_name(n: &str) -> Option<Param> { Self::ALL.into_iter().find(|p| p.name() == n) }
     /// UCUM code (MOD-06).
     pub fn unit(self) -> &'static str {
         match self { Param::HeartRate | Param::RespRate => "/min", Param::SpO2 => "%", Param::Temperature => "Cel" }

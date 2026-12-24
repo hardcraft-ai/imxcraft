@@ -1,7 +1,18 @@
 #!/bin/sh
-# deploy.sh root@board – builds for Armv7 and installs hubd and monitor-ui as services
+# deploy.sh root@board – builds for Armv7, installs hubd and monitor-ui as services and mcpd for AI agents.
+# Agents log in as imxagent with the same keys as root, and that login can run nothing but mcpd.
 set -e; cd "$(dirname "$0")/.."; T=armv7-unknown-linux-musleabihf
-cargo build --release -p hubd -p monitor-ui --target $T
+cargo build --release -p hubd -p monitor-ui -p mcpd --target $T
 D=${CARGO_TARGET_DIR:-target}/$T/release
-scp -q "$D/hubd" "$D/monitor-ui" "$1:/tmp/"; scp -q deploy/*.service "$1:/etc/systemd/system/"; scp -q deploy/hubctl.py "$1:/usr/local/bin/hubctl"
-ssh "$1" 'systemctl stop monitor-ui hubd 2>/dev/null; chmod +x /usr/local/bin/hubctl; mv /tmp/hubd /tmp/monitor-ui /usr/local/bin/; systemctl daemon-reload; systemctl mask -q --now getty@tty1; systemctl enable -q --now hubd monitor-ui; sleep 1; systemctl is-active hubd monitor-ui'
+scp -q "$D/hubd" "$D/monitor-ui" "$D/mcpd" deploy/hubctl.py deploy/*.service "$1:/tmp/"
+ssh "$1" 'set -e; cd /tmp
+id imxagent >/dev/null 2>&1 || useradd --system --create-home --shell /bin/sh imxagent
+install -d -m 700 -o imxagent -g imxagent /home/imxagent/.ssh
+sed "s|^|restrict,command=\"/usr/local/bin/mcpd\" |" /root/.ssh/authorized_keys > /home/imxagent/.ssh/authorized_keys
+chown imxagent:imxagent /home/imxagent/.ssh/authorized_keys; chmod 600 /home/imxagent/.ssh/authorized_keys
+install -m 755 hubctl.py /usr/local/bin/hubctl
+for s in hubd monitor-ui; do install -m 644 $s.service /etc/systemd/system/; done
+systemctl daemon-reload; systemctl mask -q --now getty@tty1
+systemctl stop monitor-ui hubd 2>/dev/null || true
+install -m 755 hubd monitor-ui mcpd /usr/local/bin/; rm -f hubd monitor-ui mcpd hubctl.py hubd.service monitor-ui.service
+systemctl enable -q --now hubd monitor-ui; sleep 1; systemctl is-active hubd monitor-ui'

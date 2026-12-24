@@ -35,6 +35,18 @@ touch, Slint's own display back ends.
 - `hubctl state | scenario ID | watch 20 | ack ID` on the board uses an agent's rights: it may read and start
   simulator scenarios; acknowledging is refused.
 
+## AI interface
+
+`mcpd` is an MCP server that an agent starts over SSH as user `imxagent`; `.mcp.json` is ready for Claude Code (set
+`IMX_BOARD` to the board's address). The agent reads values, trends, alarms and the screen, shows labelled text, points at a
+button, proposes a note that a person decides by touch, and starts simulator scenarios. It cannot silence, pause,
+acknowledge or change an alarm. Touching the status row switches agents off and on. Every request is in
+`/var/log/imxcraft-alarms.log`.
+
+## Your own sensors
+
+`hubd --source external` takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.
+
 Crates: `vitals-core` (model and alarm engine, no dependencies), `vitals-sim` (repeatable patient), `hub-ipc` (messages),
 `panel` (display, touch, traces). Both services together with everything else on the board: 2.4 % of the two i.MX7
 cores during a high alarm, about 2 MB of memory. Not measured: delay from condition to sound, alarm lamp hardware.

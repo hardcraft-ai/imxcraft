@@ -67,8 +67,13 @@ impl Screen {
     }
     /// No display at all: for screenshot tests.
     pub fn memory(w: usize, h: usize) -> Screen {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-        slint::platform::set_platform(Box::new(Bare(window.clone(), Instant::now()))).expect("one screen per thread");
+        // one Slint window per thread, shared if several screens are made one after another
+        thread_local!(static WINDOW: Rc<MinimalSoftwareWindow> = {
+            let w = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+            slint::platform::set_platform(Box::new(Bare(w.clone(), Instant::now()))).expect("no other Slint platform");
+            w
+        });
+        let window = WINDOW.with(Rc::clone);
         window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
         Screen { w, h, ram: vec![Xrgb::default(); w * h], window, fb: None, console: None, refresh: 0 }
     }

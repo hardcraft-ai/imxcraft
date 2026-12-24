@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 panel = { path = "../panel" }
 hub-ipc = { path = "../hub-ipc" }
+serde_json = "1"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 
 [build-dependencies]
