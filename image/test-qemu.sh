@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # test-qemu.sh IMAGE-disk.img – starts an i.MX 6 image twice in QEMU (NXP i.MX6UL EVK) and checks it. The image is not changed.
-# QEMU has no 6ULL: the processor and the device tree are those of the 6UL. U-Boot and DDR are not tested. Takes 5-15 minutes on an old PC.
+# QEMU has no 6ULL: the processor and the device tree are those of the 6UL. U-Boot, DDR, USB and CAAM are not tested. Takes 5-15 minutes on an old PC.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/host-tools.sh"
 IMG=$(readlink -f "${1:?image}"); W=$(mktemp -d "$CACHE/test.XXXXXX"); PORT=${PORT:-2622}; P=
@@ -15,6 +15,11 @@ for d in "usr/lib/linux-image-$V/nxp/imx" "usr/lib/modules/$V/dtb"; do [ -s "$W/
 # QEMU has no memory controller (MMDC) and no fuses (OCOTP); the drivers of newer kernels stop on them
 M=$(dtc -I dtb -O dts "$W/dtb" 2>/dev/null | sed -n 's/.*\(memory-controller@21b0000\) {.*/\1/p'); [ -z "$M" ] || fdtput -t s "$W/dtb" "/soc/bus@2100000/$M" status disabled
 fdtput -t s "$W/dtb" /soc/bus@2100000/efuse@21bc000 compatible none
+# QEMU does not model the USB wrapper or the crypto block (CAAM) either: their drivers crash the module loader and the start then hangs
+for n in crypto@2140000 usb@2184000 usb@2184200 usbmisc@2184800; do fdtput -t s "$W/dtb" /soc/bus@2100000/$n status disabled; done
+# Ethernet waits for a MAC address from the fuses, and on this EVK for a supply behind a shift register that Debian has no driver for
+for n in bus@2000000/ethernet@20b4000 bus@2100000/ethernet@2188000; do for a in nvmem-cells nvmem-cell-names; do fdtput -d "$W/dtb" /soc/$n $a; done; done
+fdtput -d "$W/dtb" /regulator-peri-3v3 gpio
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"
 debugfs -w -f /dev/stdin "$FS" > /dev/null 2>&1 <<X
 mkdir /root/.ssh
@@ -27,7 +32,7 @@ sif authorized_keys mode 0100600
 X
 start() {
   nice -n 10 bash -c '. "$0"; d=(); [ -d "$T/root/usr/share/qemu" ] && d=(-L "$T/root/usr/share/qemu"); exec qemu-system-arm "${d[@]}" "$@"' "$HERE/host-tools.sh" -M mcimx6ul-evk -m 512 -nographic -no-reboot -kernel "$W/vmlinuz" -initrd "$W/initrd" -dtb "$W/dtb" \
-    -append "$(debugfs -R 'cat /boot/extlinux/extlinux.conf' "$FS" 2>/dev/null | sed -n 's/^ *append //p') earlycon rootdelay=300" -drive "file=$W/sd.img,format=raw,if=sd,index=${SD:-1},cache=unsafe" \
+    -append "$(debugfs -R 'cat /boot/extlinux/extlinux.conf' "$FS" 2>/dev/null | sed -n 's/^ *append //p') earlycon" -drive "file=$W/sd.img,format=raw,if=sd,index=${SD:-1},cache=unsafe" \
     -nic "user,hostfwd=tcp:127.0.0.1:$PORT-:22" -nic "user,hostfwd=tcp:127.0.0.1:$((PORT+1))-:22" < /dev/null > "$W/console$1.log" 2>&1 & P=$!
 }
 on() { local p; for p in $PORT $((PORT+1)); do ssh -p $p -i "$W/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes root@127.0.0.1 "$@" && return 0; [ $? = 255 ] || return 1; done; return 255; }
