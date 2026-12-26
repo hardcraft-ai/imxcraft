@@ -64,7 +64,8 @@ The small core can keep a serial link or a timer going while the big ones and th
 4. Keep what comes during sleep and hand it over afterwards. `Channel::send` returns false while Linux sleeps.
 5. Prove it: load `info`, write `quiet` to `/dev/ttyRPMSG0`, sleep 12 s with `rtcwake -m mem -s 12`. About 1800 rounds = no tick was missed.
 
-Measured on an i.MX7Dual: in 18.0 s, of which Linux was awake 6.1 s, the M4 counted 1801 ticks of 10 ms and answered a 1 Mbaud serial link throughout.
+Measured on an i.MX7Dual: in 18.0 s, of which Linux was awake 6.1 s, the M4 counted 1801 ticks of 10 ms. In another test it kept a 1 Mbaud
+serial link going through 32 s of sleep.
 
 ## Battery on the screen
 
