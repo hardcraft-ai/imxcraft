@@ -10,6 +10,8 @@ Before=shutdown.target
 StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/local/bin/monitor-ui --lang fi
+# whatever uses the display next must not find it dark
+ExecStopPost=-/bin/sh -c 'for b in /sys/class/backlight/*; do echo 0 > /sys/class/graphics/fb0/blank; cat $b/max_brightness > $b/brightness; echo 0 > $b/bl_power; done'
 Restart=always
 RestartSec=1
 MemoryMax=64M

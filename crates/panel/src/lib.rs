@@ -100,6 +100,10 @@ impl Screen {
         self.flush(0, self.refresh, self.w, 16);
         self.refresh = if self.refresh + 16 >= self.h { 0 } else { self.refresh + 16 };
     }
+    /// Display controller and panel off or on. The picture in display memory stays. Turning on starts the panel from nothing and takes a while.
+    pub fn power(&self, on: bool) { if let Some(fb) = &self.fb { unsafe { libc::ioctl(fb.file.as_raw_fd(), 0x4611 as _, if on { 0 } else { 4 }) }; } } // FBIOBLANK
+    /// The whole picture at once.
+    pub fn renew_all(&self) { self.flush(0, 0, self.w, self.h); }
     pub fn flush(&self, x: usize, y: usize, w: usize, h: usize) {
         let Some(fb) = &self.fb else { return };
         let end = (x + w).min(self.w);
@@ -125,6 +129,21 @@ impl Screen {
     }
 }
 impl Drop for Screen { fn drop(&mut self) { if let Some(c) = &self.console { unsafe { libc::ioctl(c.as_raw_fd(), 0x4B3A as _, 0) }; } } }
+
+/// The first backlight of the system. A write that fails is left: the light then stays as it was.
+pub struct Backlight { dir: std::path::PathBuf, max: u32 }
+impl Backlight {
+    pub fn find() -> Option<Backlight> {
+        let dir = std::fs::read_dir("/sys/class/backlight").ok()?.flatten().next()?.path();
+        let max = std::fs::read_to_string(dir.join("max_brightness")).ok()?.trim().parse().ok()?;
+        Some(Backlight { dir, max })
+    }
+    fn set(&self, level: u32, power: &str) { let _ = std::fs::write(self.dir.join("brightness"), level.to_string()); let _ = std::fs::write(self.dir.join("bl_power"), power); }
+    pub fn full(&self) { self.set(self.max, "0"); }
+    /// About half of the steps: still readable at arm's length.
+    pub fn dim(&self) { self.set(self.max.div_ceil(2), "0"); }
+    pub fn off(&self) { let _ = std::fs::write(self.dir.join("bl_power"), "4"); }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Touch { Down(f32, f32), Move(f32, f32), Up(f32, f32) }
@@ -175,6 +194,12 @@ impl Sweep {
     pub fn new(x: usize, y: usize, w: usize, h: usize, ink: Xrgb, paper: Xrgb, px_per_s: f64) -> Sweep { Sweep { x, y, w, h, ink, paper, px_per_s, col: None, lo: 0.0, hi: 0.0, last: None, prev: 0.0, drawn: false } }
     /// Call after the scene behind the trace was repainted.
     pub fn restart(&mut self) { self.col = None; self.last = None; }
+    /// Empties the sheet: an old trace must not stand beside a new one.
+    pub fn wipe(&mut self, s: &mut Screen) {
+        self.restart();
+        for r in self.y..self.y + self.h { s.ram[r * s.w + self.x..r * s.w + self.x + self.w].fill(self.paper); }
+        s.flush(self.x, self.y, self.w, self.h);
+    }
     /// One sample at time `us`; `None` moves the pen without drawing: a gap stays a gap (DAT-07).
     pub fn push(&mut self, us: u64, v: Option<f32>, s: &mut Screen) {
         let col = (us as f64 * self.px_per_s / 1e6) as u64;
@@ -220,5 +245,7 @@ mod tests {
         assert!((40..60).any(|x| rows(&s, x)[0] < 8), "the peak was lost");
         t.push(900_000, None, &mut s); t.push(1_000_000, Some(0.2), &mut s); t.push(1_020_000, Some(0.2), &mut s);
         assert!(rows(&s, 105).is_empty() && rows(&s, 120).is_empty());
+        t.wipe(&mut s);
+        assert!((0..200).all(|x| rows(&s, x).is_empty()), "an old trace stayed");
     }
 }

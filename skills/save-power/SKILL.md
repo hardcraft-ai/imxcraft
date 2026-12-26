@@ -5,13 +5,32 @@ description: Turn on clock scaling and suspend-to-RAM on an i.MX board running D
 
 # Save power
 
-Three separate things. Do them in this order; each works without the next.
+Start with the display: on a small instrument it can take more than everything else together. Then three separate things in this order; each works without the next.
 
 | What | Needs | Saves |
 |---|---|---|
+| Dimming and turning off the display | a backlight in `/sys/class/backlight` | most of all; see below |
 | Clock and voltage scaling | the core supply in the device tree | some core power, at any load |
 | Suspend to RAM | firmware with PSCI `SYSTEM_SUSPEND`, a wake source | nearly everything, but nothing runs |
 | Deep idle between tasks | kernel with `CONFIG_CPU_IDLE`; Debian's armhf kernel has it **off** | core leakage; needs an own kernel |
+
+## Display
+
+`monitor-ui` does it: `--dim-after 60` halves the backlight, `--off-after 300` turns off lamp, panel and display controller, both counted in seconds
+without a touch; 0 = never. It goes dark **only on battery and only when no alarm condition lasts**. An alarm that nobody has acknowledged, a silent hub,
+a notice or a question to the person lights it at once. A touch in the dark only wakes: it presses nothing, since nobody could see what was under it.
+
+Measured on one i.MX7Dual instrument with a 3.7" panel, on battery with Wi-Fi on:
+
+| | mW |
+|---|---|
+| full backlight | 1190 |
+| 4/7 of the steps | 750 |
+| lamp off, picture still sent to the panel | 660 |
+| panel and display controller off too | 560 |
+| Wi-Fi off as well, nothing running | 400 |
+
+Drawing the picture cost 7 mW, the second core nothing measurable. Measure your own board one step at a time, 25 s to settle and 30 s to average.
 
 ## Clock scaling
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! monitor-ui [--lang fi|en] [--fb /dev/fb0]
+//! monitor-ui [--lang fi|en] [--fb /dev/fb0] [--dim-after 60] [--off-after 300] – seconds without a touch, 0 = never
 //! monitor-ui --render STATE.json OUT.ppm [--lang fi|en] – one picture without a display or a hub
 use hub_ipc::{FromHub, Peer, State, ToHub};
-use panel::{Screen, Sweep, TouchPanel, Xrgb, local_time, monotonic_ms};
+mod light;
+use light::{Light, Rest};
+use panel::{Backlight, Screen, Sweep, TouchPanel, Xrgb, local_time, monotonic_ms};
 use slint::ComponentHandle;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 slint::include_modules!();
@@ -91,6 +93,11 @@ fn main() {
         }
     };
     let mut touch = TouchPanel::find();
+    let seconds = |n: &str, d: u64| opt(n).map_or(d, |v| v.parse().expect("seconds"));
+    let (mut rest, mut lamp) = (Rest::new(seconds("--dim-after", 60), seconds("--off-after", 300), monotonic_ms()), Backlight::find());
+    let mut lit = Light::Full;
+    screen.power(true);
+    if let Some(l) = &lamp { l.full(); }
     let ui = Monitor::new().unwrap();
     ui.global::<Tr>().set_fi(fi);
     ui.show().unwrap();
@@ -115,11 +122,12 @@ fn main() {
     let (mut last, mut heard, mut pen_us): (State, u64, u64) = (State { agent: hub_ipc::AgentView { enabled: true, ..Default::default() }, ..Default::default() }, 0, 0);
     let (mut shot, mut covered, mut looked) = (false, false, 0);
     loop {
-        screen.wait_vsync();
+        // in the dark nothing is drawn; alarms and touches are still looked at 20 times a second
+        if lit == Light::Off { std::thread::sleep(std::time::Duration::from_millis(50)); } else { screen.wait_vsync(); }
         let mono = monotonic_ms();
         // the touch driver may load after us
-        if touch.is_none() && mono - looked > 500 { looked = mono; touch = TouchPanel::find(); }
-        if let Some(t) = &mut touch { for e in t.poll() { screen.dispatch(e); } }
+        if (touch.is_none() || lamp.is_none()) && mono - looked > 500 { looked = mono; if touch.is_none() { touch = TouchPanel::find(); } if lamp.is_none() { lamp = Backlight::find(); } }
+        if let Some(t) = &mut touch { for e in t.poll() { if rest.touch(e, mono) { screen.dispatch(e); } } }
         if hub.is_none() && mono - tried > 500 { tried = mono; hub = Peer::connect("ui.sock").ok(); queue.clear(); }
         if let Some(h) = &mut hub {
             for m in asked.borrow_mut().drain(..) { h.send(&m); }
@@ -140,8 +148,13 @@ fn main() {
 
         ui.set_hub_ok(ok || (heard == 0 && mono - tried < 400));
         show(&ui, &last, mono, fi);
+        // without a lamp to put out, the picture goes on
+        let want = if lamp.is_some() { rest.light(&last, ok, mono) } else { Light::Full };
+        if want == Light::Off && !shot { if want != lit { lit = want; if let Some(l) = &lamp { l.off(); } screen.power(false); trace.wipe(&mut screen); } queue.clear(); pen_us = 0; continue; }
         screen.draw_ui();
         screen.renew();
+        // the new picture first, then the light
+        if want != lit { if lit == Light::Off { screen.renew_all(); screen.power(true); } lit = want; if let Some(l) = &lamp { match want { Light::Full => l.full(), Light::Dim => l.dim(), Light::Off => l.off() } } }
 
         // the agent's panel lies over the trace; the trace goes on behind it and returns with an empty sheet
         let cover = last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some();
