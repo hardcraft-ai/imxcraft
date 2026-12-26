@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A serial port of the i.MX 7 for the M4 alone. Linux must not use the same port: leave its node disabled in the device tree,
 //! and give the pins to the `remoteproc` node (`pinctrl-0`), whose driver then sets them.
+use crate::power::{OURS, claim};
 use crate::{read, write};
 
 const CCM: u32 = 0x3038_0000;
@@ -10,19 +11,21 @@ pub struct Port {
     base: u32,
     clock_root: u32,
     clock_gate: u32,
+    slot: u32,
     pub irq: u32,
 }
-pub const UART5: Port = Port { base: 0x30A7_0000, clock_root: CCM + 0xB180, clock_gate: CCM + 0x4980, irq: 30 };
-pub const UART6: Port = Port { base: 0x30A8_0000, clock_root: CCM + 0xB200, clock_gate: CCM + 0x4990, irq: 16 };
+pub const UART5: Port = Port { base: 0x30A7_0000, clock_root: CCM + 0xB180, clock_gate: CCM + 0x4980, slot: 71, irq: 30 };
+pub const UART6: Port = Port { base: 0x30A8_0000, clock_root: CCM + 0xB200, clock_gate: CCM + 0x4990, slot: 72, irq: 16 };
 
 pub struct Uart(Port);
 
 impl Uart {
     /// 8N1 from the 24 MHz oscillator: `baud` = 24 MHz / 16 * up / down, both at most 65536. 1 Mbaud is 2 / 3.
     pub fn open(port: Port, up: u32, down: u32, flow_control: bool) -> Uart {
-        write(port.clock_gate + 8, 3); // off while its source is set
+        claim(port.slot);
+        write(port.clock_gate + 8, OURS | 3); // off while its source is set
         write(port.clock_root, ON); // oscillator, no division
-        write(port.clock_gate + 4, 3);
+        write(port.clock_gate + 4, OURS | 3); // whichever clock domain the core is in
         let b = port.base;
         write(b + 0x84, 0); // UCR2: reset
         while read(b + 0x84) & 1 == 0 {}

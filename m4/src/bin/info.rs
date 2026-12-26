@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Answers lines on /dev/ttyRPMSG0: `info` tells uptime and messages, anything else comes back after a question mark.
+//! Answers lines on /dev/ttyRPMSG0: `info` tells uptime and messages, `quiet` keeps off the channel for
+//! 18 s, on the M4's own clock domain, to show that the core goes on while Linux sleeps; anything else comes back after a question mark.
 #![no_std]
 #![no_main]
 
 use core::fmt::Write;
-use imx7_m4::{CLOCK, Channel, LONGEST, log, millis, sleep};
+use imx7_m4::{CLOCK, Channel, LONGEST, log, millis, power, sleep};
 
 struct Line {
     text: [u8; 160],
@@ -51,6 +52,15 @@ fn m4_main() -> ! {
                 match line.bytes() {
                     b"" => continue,
                     b"info" => _ = write!(out, "m4 up_ms={} clock={CLOCK} messages={messages}", millis()),
+                    b"quiet" => {
+                        power::outlive_linux();
+                        let (start, mut rounds) = (millis(), 0u32);
+                        while millis().wrapping_sub(start) < 18_000 {
+                            sleep(&[]);
+                            rounds += 1;
+                        }
+                        _ = write!(out, "quiet over, {rounds} rounds");
+                    }
                     other => {
                         out.push(b'?');
                         out.push(b' ');

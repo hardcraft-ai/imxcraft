@@ -3,6 +3,7 @@
 //! Linux loads the program with `remoteproc` and shows a channel named `rpmsg-tty` as `/dev/ttyRPMSG0`.
 #![no_std]
 
+pub mod power;
 pub mod uart;
 
 use core::arch::asm;
@@ -177,6 +178,9 @@ impl Channel {
 
     /// The next buffer Linux has offered on a ring: its number and address.
     fn take(&self, q: usize) -> Option<(u16, u32)> {
+        if power::linux_asleep() {
+            return None;
+        }
         let base = ring_address(q);
         let offered = base + N * 16;
         if read16(offered + 2) == self.seen[q] {
@@ -216,7 +220,7 @@ impl Channel {
         true
     }
 
-    /// False when Linux has no room or has not written to us yet: the message is lost.
+    /// False when Linux has no room, sleeps or has not written to us yet: the message is lost.
     pub fn send(&mut self, data: &[u8]) -> bool {
         self.linux != 0 && self.send_to(self.linux, data)
     }
