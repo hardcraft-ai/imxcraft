@@ -23,3 +23,8 @@ Look before you say it is done:
 A state file is one line of hubd's output (`t` = `state`). Convert to PNG and look at it: normal, high alarm, acknowledged, latched, sensor off, AI text, AI question, hub silent; both languages. Then the board, from one metre.
 
 Done when: `cargo test -p monitor-ui` passes and you have looked at every state you changed.
+
+## A word from the device
+
+A program of the board's own can show a short text over the trace for 4 seconds: write `/run/imxcraft/notice.txt` aside and rename it. It covers no value, alarm or button,
+and never a question an agent has put to the person. It is not an alarm: a condition somebody must react to belongs to `skills/change-alarm-rule`.

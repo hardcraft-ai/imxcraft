@@ -43,6 +43,15 @@ fn battery(path: &str) -> Option<hub_ipc::Battery> {
     (fresh && b.percent <= 100).then_some(b)
 }
 
+fn notice(path: &str) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    if f.metadata().ok()?.modified().ok()?.elapsed().ok()?.as_secs() >= hub_ipc::NOTICE_S { return None; }
+    let mut b = vec![]; f.take(400).read_to_end(&mut b).ok()?;
+    let t: String = String::from_utf8_lossy(&b).chars().map(|c| if c.is_control() { ' ' } else { c }).take(100).collect();
+    Some(t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
 /// One value a second and parameter for an hour; `None` where nothing usable was measured.
 struct History { rows: VecDeque<[Option<f32>; 4]> }
 impl History {
@@ -87,7 +96,7 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc
     }).collect();
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now() }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), notice: notice(hub_ipc::NOTICE) }
 }
 
 fn main() {
@@ -198,6 +207,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn notice_is_short_clean_and_passes_away() {
+        let p = std::env::temp_dir().join(format!("notice-{}.txt", std::process::id())); let f = p.to_str().unwrap();
+        assert_eq!(super::notice(f), None);
+        std::fs::write(f, " NFC\n04a1\u{7} ").unwrap(); assert_eq!(super::notice(f).unwrap(), "NFC 04a1");
+        std::fs::write(f, "ä".repeat(500)).unwrap(); assert_eq!(super::notice(f).unwrap().chars().count(), 100);
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(super::notice(f), None); std::fs::remove_file(f).unwrap();
+    }
     #[test] fn battery_needs_a_fresh_and_sound_file() {
         let p = std::env::temp_dir().join(format!("battery-{}.json", std::process::id())); let f = p.to_str().unwrap();
         assert_eq!(super::battery(f), None);

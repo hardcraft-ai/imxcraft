@@ -56,6 +56,8 @@ pub struct State {
     #[serde(default)] pub battery: Option<Battery>,
     /// None when the board has no wireless interface or it did not answer within 10 s.
     #[serde(default)] pub wifi: Option<Wifi>,
+    /// See [`NOTICE`]. Never an alarm.
+    #[serde(default)] pub notice: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Value {
@@ -100,6 +102,10 @@ pub struct Battery {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Wifi { pub connected: bool, /// Signal level; none without a connection.
     pub dbm: Option<i32> }
+
+/// A short text from one of the board's own programs, for example a tag that was read: plain UTF-8, shown for [`NOTICE_S`] seconds after it was written.
+pub const NOTICE: &str = "/run/imxcraft/notice.txt";
+pub const NOTICE_S: u64 = 4;
 
 pub const SOURCE_PROTOCOL: u32 = 1;
 /// From a sensor adapter. Ages are relative, so that the adapter needs no common clock.

@@ -64,6 +64,7 @@ fn show(ui: &Monitor, last: &State, mono: u64, fi: bool) {
     }
     ui.set_battery(last.battery.as_ref().map_or(-1, |b| b.percent as i32)); ui.set_battery_text(last.battery.as_ref().map(|b| battery_text(b, fi)).unwrap_or_default().into());
     let (bars, text) = last.wifi.as_ref().map_or((-1, String::new()), |w| wifi_view(w, fi)); ui.set_wifi_bars(bars); ui.set_wifi_text(text.into());
+    ui.set_notice(last.notice.as_deref().unwrap_or("").into());
     ui.set_pause_left(last.audio_pause_left_s.unwrap_or(0) as i32);
     ui.set_ai_on(last.agent.enabled); ui.set_ai_here(last.agent.client.is_some());
     ui.set_ai_text(last.agent.text.as_deref().map(|t| format!("{t} ({})", last.agent.model.as_deref().unwrap_or("?"))).unwrap_or_default().into());
@@ -131,7 +132,7 @@ fn main() {
         }
         asked.borrow_mut().clear();
         let ok = heard != 0 && mono - heard < 1_500;
-        if !ok { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.agent.text = None; last.agent.proposal = None; }
+        if !ok { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.agent.text = None; last.agent.proposal = None; }
         *waiting.borrow_mut() = last.agent.proposal.as_ref().map_or(0, |p| p.id);
         *next.borrow_mut() = SCENARIOS.iter().position(|s| Some(*s) == last.scenario.as_deref()).unwrap_or(0);
 
@@ -141,7 +142,7 @@ fn main() {
         screen.renew();
 
         // the agent's panel lies over the trace; the trace goes on behind it and returns with an empty sheet
-        let cover = last.agent.text.is_some() || last.agent.proposal.is_some();
+        let cover = last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some();
         if cover != covered { covered = cover; trace.restart(); }
         if ok {
             let until = (last.now_ms + mono.saturating_sub(last.mono_ms)).saturating_sub(DELAY_MS) * 1_000;
@@ -186,6 +187,9 @@ mod tests {
                 assert!(count(&s, BANNER, 0..72) > 20_000, "banner");
                 assert!(count(&s, colour, 130..226) > 20_000, "{p} {phase}");
                 for (_, c) in ALARM { assert_eq!(count(&s, c, 0..130) + count(&s, c, 226..800), 0, "alarm colour outside the alarm area"); }
+                let noted = render(&State { notice: Some("Tagi luettu ".repeat(8)), ..state(Some((p, phase)), agent.clone()) }, fi);
+                assert!(noted.ram[..486 * 480] == s.ram[..486 * 480] && noted.ram[649 * 480..] == s.ram[649 * 480..], "the notice covered something it must not");
+                if agent.proposal.is_some() { assert!(noted.ram == s.ram, "a question to the person stays"); } else { assert!(noted.ram != s.ram); }
                 let base = render(&state(Some((p, phase)), AgentView { highlight: agent.highlight.clone(), client: agent.client.clone(), enabled: agent.enabled, ..Default::default() }), fi);
                 let same = |y: std::ops::Range<usize>| s.ram[y.start * 480..y.end * 480] == base.ram[y.start * 480..y.end * 480];
                 assert!(same(0..486) && same(649..800), "the agent covered something it must not");
