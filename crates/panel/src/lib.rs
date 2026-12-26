@@ -6,7 +6,13 @@
 //! long as [`Screen`] lives, so that no cursor or kernel message can appear over the picture.
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use std::{fs::File, io, os::fd::AsRawFd, rc::Rc, time::{Duration, Instant}};
+use std::{rc::Rc, time::Duration};
+#[cfg(unix)]
+use std::{fs::File, io, os::fd::AsRawFd};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 #[repr(transparent)]
@@ -30,6 +36,7 @@ impl Platform for Bare {
 }
 
 /// `CLOCK_MONOTONIC` in milliseconds: the same clock in every process.
+#[cfg(unix)]
 pub fn monotonic_ms() -> u64 {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
@@ -37,15 +44,20 @@ pub fn monotonic_ms() -> u64 {
 }
 
 /// Local wall-clock hour and minute.
+#[cfg(unix)]
 pub fn local_time() -> (i32, i32) {
     unsafe { let t = libc::time(std::ptr::null_mut()); let mut l: libc::tm = std::mem::zeroed(); libc::localtime_r(&t, &mut l); (l.tm_hour, l.tm_min) }
 }
 
-pub struct Screen { pub w: usize, pub h: usize, pub ram: Vec<Xrgb>, window: Rc<MinimalSoftwareWindow>, fb: Option<Fb>, console: Option<File>, refresh: usize }
+/// Without a display (screenshot tests, a browser) only `ram` is drawn.
+pub struct Screen { pub w: usize, pub h: usize, pub ram: Vec<Xrgb>, window: Rc<MinimalSoftwareWindow>, #[cfg(unix)] fb: Option<Fb>, #[cfg(unix)] console: Option<File>, #[cfg(unix)] refresh: usize }
+#[cfg(unix)]
 struct Fb { file: File, mem: *mut u32, len: usize, stride: usize }
+#[cfg(unix)]
 impl Drop for Fb { fn drop(&mut self) { unsafe { libc::munmap(self.mem.cast(), self.len) }; } }
 
 impl Screen {
+    #[cfg(unix)]
     /// A framebuffer such as `/dev/fb0` with 32 bits per pixel. Create it before any Slint component.
     pub fn open(path: &str) -> io::Result<Screen> {
         let file = File::options().read(true).write(true).open(path)?;
@@ -76,8 +88,9 @@ impl Screen {
         });
         let window = WINDOW.with(Rc::clone);
         window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
-        Screen { w, h, ram: vec![Xrgb::default(); w * h], window, fb: None, console: None, refresh: 0 }
+        Screen { w, h, ram: vec![Xrgb::default(); w * h], window, #[cfg(unix)] fb: None, #[cfg(unix)] console: None, #[cfg(unix)] refresh: 0 }
     }
+    #[cfg(unix)]
     pub fn wait_vsync(&self) {
         let zero = 0u32;
         let ok = self.fb.as_ref().is_some_and(|f| unsafe { libc::ioctl(f.file.as_raw_fd(), 0x40044620 as _, &zero) == 0 });
@@ -93,6 +106,7 @@ impl Screen {
             for (o, s) in region.iter() { self.flush(o.x.max(0) as usize, o.y.max(0) as usize, s.width as usize, s.height as usize); }
         })
     }
+    #[cfg(unix)]
     /// Copies the next few rows whether they changed or not. Called once per frame it renews the whole picture in
     /// about a second, so that nothing another program left on the display can stay there.
     pub fn renew(&mut self) {
@@ -100,10 +114,15 @@ impl Screen {
         self.flush(0, self.refresh, self.w, 16);
         self.refresh = if self.refresh + 16 >= self.h { 0 } else { self.refresh + 16 };
     }
+    #[cfg(unix)]
     /// Display controller and panel off or on. The picture in display memory stays. Turning on starts the panel from nothing and takes a while.
     pub fn power(&self, on: bool) { if let Some(fb) = &self.fb { unsafe { libc::ioctl(fb.file.as_raw_fd(), 0x4611 as _, if on { 0 } else { 4 }) }; } } // FBIOBLANK
+    #[cfg(unix)]
     /// The whole picture at once.
     pub fn renew_all(&self) { self.flush(0, 0, self.w, self.h); }
+    #[cfg(not(unix))]
+    pub fn flush(&self, _x: usize, _y: usize, _w: usize, _h: usize) {}
+    #[cfg(unix)]
     pub fn flush(&self, x: usize, y: usize, w: usize, h: usize) {
         let Some(fb) = &self.fb else { return };
         let end = (x + w).min(self.w);
@@ -122,16 +141,20 @@ impl Screen {
         });
         if matches!(e, Touch::Up(..)) { let _ = self.window.dispatch_event_with_result(WindowEvent::PointerExited); }
     }
+    #[cfg(unix)]
     pub fn save_ppm(&self, path: &str) -> io::Result<()> {
         let mut o = format!("P6 {} {} 255\n", self.w, self.h).into_bytes();
         for p in &self.ram { o.extend([(p.0 >> 16) as u8, (p.0 >> 8) as u8, p.0 as u8]); }
         std::fs::write(path, o)
     }
 }
+#[cfg(unix)]
 impl Drop for Screen { fn drop(&mut self) { if let Some(c) = &self.console { unsafe { libc::ioctl(c.as_raw_fd(), 0x4B3A as _, 0) }; } } }
 
 /// The first backlight of the system. A write that fails is left: the light then stays as it was.
+#[cfg(unix)]
 pub struct Backlight { dir: std::path::PathBuf, max: u32 }
+#[cfg(unix)]
 impl Backlight {
     pub fn find() -> Option<Backlight> {
         let dir = std::fs::read_dir("/sys/class/backlight").ok()?.flatten().next()?.path();
@@ -149,7 +172,9 @@ impl Backlight {
 pub enum Touch { Down(f32, f32), Move(f32, f32), Up(f32, f32) }
 
 /// First finger of a multitouch panel, read straight from the kernel (HAL-06).
+#[cfg(unix)]
 pub struct TouchPanel { file: File, x: f32, y: f32, down: bool, was: bool, slot: i32 }
+#[cfg(unix)]
 impl TouchPanel {
     pub fn find() -> Option<TouchPanel> {
         use std::os::unix::fs::OpenOptionsExt;

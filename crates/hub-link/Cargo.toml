@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "hub-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sends what the hub shows to a server, for a live copy of the screen and for keeping the measurements"
+
+[dependencies]
+libc = "0.2"
+# tungstenite leaves the choice of the cryptography to the program
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }

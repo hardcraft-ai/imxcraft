@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Sends the screen's contents to a server. Only on a board that has /etc/default/hub-link (mode 600): IMX_URL=wss://…/ingest, IMX_TOKEN=…
+[Unit]
+Description=imxCraft live view and storage on a server (demo)
+After=hubd.service
+ConditionPathExists=/etc/default/hub-link
+[Service]
+EnvironmentFile=/etc/default/hub-link
+ExecStart=/usr/local/bin/hub-link
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

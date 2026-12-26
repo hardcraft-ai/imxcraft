@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="fi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex"><meta name="theme-color" content="#1f1812"><title>i.MX – live</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%233a2e22'/><path d='M3 17h7l3-9 5 17 4-11 2 3h5' fill='none' stroke='%236fe08a' stroke-width='2.5'/></svg>">
+<style>
+:root { --paper:#f4ecdc; --card:#fbf6eb; --line:#dccfb8; --text:#2e251b; --second:#6e5f4c; --mark:#2a6f8f; --good:#2f7a3e; --bad:#b3261e; --warn:#8a5a00; color-scheme: light; font-size: clamp(15px, 0.55vw + 11px, 24px); }
+@media (prefers-color-scheme: dark) { :root { --paper:#1f1812; --card:#2a2119; --line:#4a3d30; --text:#f2e8d8; --second:#c4b5a0; --mark:#6fb7d6; --good:#7fd090; --bad:#ff8a80; --warn:#f0c060; color-scheme: dark; } }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--paper); color: var(--text); font: 1rem/1.4 system-ui, sans-serif; padding: max(.8rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 1rem max(1rem, env(safe-area-inset-left)); }
+header { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; margin-bottom: .8rem; }
+h1 { font-size: 1.25rem; } h2 { font-size: 1rem; margin: 0 0 .5rem; }
+.demo { color: var(--second); font-size: .85rem; margin-left: auto; }
+select, button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .35rem .7rem; min-height: 2.6rem; }
+button { cursor: pointer; } button[aria-pressed=true] { background: var(--text); color: var(--paper); }
+:focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
+main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1rem; align-items: start; }
+#screen { display: block; height: calc(100dvh - 5.6rem); min-height: 480px; aspect-ratio: 480 / 800; background: #1f1812; border-radius: .8rem; position: sticky; top: .8rem; }
+.side { display: grid; gap: 1rem; } .card { background: var(--card); border: 1px solid var(--line); border-radius: .8rem; padding: .8rem 1rem; min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .8rem 1rem; }
+.tile b { display: block; font-size: 1.45rem; line-height: 1.2; font-weight: 650; } .tile span, .tile small { color: var(--second); font-size: .85rem; }
+.good::before, .bad::before { content: "● "; } .good { color: var(--good); } .bad { color: var(--bad); }
+.bar { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .7rem; } .bar h2 { margin: 0 auto 0 0; }
+#charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem 1.4rem; }
+.chart header { margin: 0; flex-wrap: nowrap; font-size: .9rem; gap: .6rem; } .chart header span:last-child { margin-left: auto; color: var(--second); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chart svg { display: block; width: 100%; height: 104px; touch-action: pan-y; } .chart text { fill: var(--second); font-size: 11px; }
+.empty { color: var(--second); }
+#events { max-height: 20rem; overflow: auto; } #events table { width: 100%; border-collapse: collapse; font-size: .9rem; } #events td { padding: .25rem .6rem .25rem 0; border-top: 1px solid var(--line); vertical-align: top; } #events td:first-child { color: var(--second); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } #screen { height: auto; width: min(100%, calc((100dvh - 7rem) * .6)); min-height: 0; margin: auto; position: static; } .demo { margin-left: 0; width: 100%; } }
+</style></head><body>
+<header><h1>i.MX live</h1><select id="board" aria-label="Laite"></select><span id="link" class="bad" role="status">Yhdistetään</span><span class="demo" id="demo"></span></header>
+<main>
+<canvas id="screen" width="480" height="800" role="img" aria-label="Laitteen näyttö"></canvas>
+<div class="side">
+<section class="card"><div class="tiles" id="tiles"></div></section>
+<section class="card"><div class="bar"><h2 id="trends"></h2><span id="spans" style="display:flex;flex-wrap:wrap;gap:.4rem"></span></div><div id="charts"></div></section>
+<section class="card"><h2 id="happened"></h2><div id="events"></div></section>
+</div></main>
+<script type="module" src="page.js"></script></body></html>

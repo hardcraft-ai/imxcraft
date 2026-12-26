@@ -4,11 +4,13 @@ use hub_ipc::{FromHub, FromSource, Peer, SOURCE_PROTOCOL};
 use std::os::unix::net::UnixListener;
 use vitals_core::*;
 
-pub struct External { listener: UnixListener, peer: Option<Peer>, greeted: bool, version: String, link: bool, last: [Option<(u32, Ms)>; 4] }
+pub struct External { listener: UnixListener, peer: Option<Peer>, greeted: bool, version: String, link: bool, last: [Option<(u32, Ms)>; 4], sensor: Option<(Ms, hub_ipc::Sensor)> }
 impl External {
-    pub fn new(listener: UnixListener) -> Self { External { listener, peer: None, greeted: false, version: "no adapter".into(), link: true, last: [None; 4] } }
+    pub fn new(listener: UnixListener) -> Self { External { listener, peer: None, greeted: false, version: "no adapter".into(), link: true, last: [None; 4], sensor: None } }
     /// An adapter has said hello and is still there.
     pub fn ready(&self) -> bool { self.greeted }
+    /// None when nothing has been told for ten seconds.
+    pub fn sensor(&self, now: Ms) -> Option<hub_ipc::Sensor> { self.sensor.as_ref().filter(|(at, _)| self.link && now - at < 10_000).map(|(_, s)| s.clone()) }
     pub fn close(&mut self) { self.peer = None; self.greeted = false; self.link = true; }
 }
 impl Adapter for External {
@@ -26,6 +28,7 @@ impl Adapter for External {
                     FromSource::Hello { protocol, .. } => { p.send(&FromHub::Refused { why: format!("protocol {protocol}, this hub speaks {SOURCE_PROTOCOL}") }); p.open = false; }
                     _ if !self.greeted => { p.send(&FromHub::Refused { why: "say hello first".into() }); p.open = false; }
                     FromSource::Link { up } => link = up,
+                    FromSource::Sensor(s) => self.sensor = Some((now, s)),
                     FromSource::Metric { name, value, validity, age_ms } => {
                         let Some(param) = Param::from_name(&name) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
                         let validity = match (validity.as_str(), value) { ("sensor_off", _) => Validity::SensorOff, ("valid", Some(_)) => Validity::Valid, ("questionable", Some(_)) => Validity::Questionable, _ => Validity::Invalid };

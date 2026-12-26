@@ -31,6 +31,7 @@ enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: ex
 impl Feed {
     fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } => s, Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x } }
     fn scenario(&self) -> Option<String> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s.scenario().id().into()) } else { None } }
+    fn sensor(&self, now: u64) -> Option<hub_ipc::Sensor> { match self { Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x.sensor(now), _ => None } }
     /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
     fn arrived(&mut self, now: u64) -> bool {
         let Feed::Auto { adapter, live: live @ false, .. } = self else { return false };
@@ -109,7 +110,7 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc
     }).collect();
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), notice: notice(hub_ipc::NOTICE) }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensor: sim.sensor(now), notice: notice(hub_ipc::NOTICE) }
 }
 
 fn main() {
@@ -117,6 +118,7 @@ fn main() {
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1).cloned());
     std::fs::create_dir_all(DIR).expect(DIR);
     let (ui_l, ag_l) = (listen("ui.sock", 0o600), listen("agent.sock", 0o660));
+    let vi_l = listen("view.sock", 0o600);
     // the agent's own login may use its socket and nothing else here (AI-10)
     let gid = std::fs::read_to_string("/etc/group").ok().and_then(|g| g.lines().find_map(|l| l.strip_prefix("imxagent:x:")?.split(':').next()?.parse().ok()));
     if gid.is_some() { let _ = std::os::unix::fs::chown(format!("{DIR}/agent.sock"), None, gid); }
@@ -127,7 +129,7 @@ fn main() {
     let mut engine = Engine::new(demo_rules(), Ageing::default());
     let mut desk = desk::Desk::new();
     let mut history = History { rows: VecDeque::new() };
-    let (mut uis, mut agents): (Vec<Peer>, Vec<Peer>) = (vec![], vec![]);
+    let (mut uis, mut agents, mut views): (Vec<Peer>, Vec<Peer>, Vec<Peer>) = (vec![], vec![], vec![]);
     let mut charge = battery(hub_ipc::BATTERY);
     let radio = wifi::Watch::start();
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
@@ -137,13 +139,14 @@ fn main() {
         let mut changed = false;
         let mut note = |now: u64, what: String| { let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(); if let Some(f) = &mut log { let _ = writeln!(f, "{wall} {now} {what}"); } };
         while let Ok((s, _)) = ui_l.accept() { uis.extend(Peer::new(s)); changed = true; }
+        while let Ok((s, _)) = vi_l.accept() { if views.len() < 4 { views.extend(Peer::new(s)); changed = true; } }
         while let Ok((s, _)) = ag_l.accept() { if agents.len() < 4 { agents.extend(Peer::new(s)); changed = true; } }
         let mut other = feed.arrived(now);
         for i in feed.a().poll(now) {
             engine.input(&i);
             if let Input::Wave(w) = i {
                 let m = FromHub::Wave { kind: match w.kind { WaveKind::Ecg => "ecg", WaveKind::Ppg => "ppg", WaveKind::Resp => "resp", WaveKind::Light => "light" }.into(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
-                uis.iter_mut().for_each(|p| p.send(&m));
+                uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             }
         }
         // the person at the device
@@ -214,10 +217,10 @@ fn main() {
         if changed || now - sent >= 250 {
             sent = now;
             let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, &radio, now, epoch));
-            uis.iter_mut().for_each(|p| p.send(&m));
+            uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }
-        uis.retain(|p| p.open); agents.retain(|p| p.open);
+        views.retain(|p| p.open); uis.retain(|p| p.open); agents.retain(|p| p.open);
     }
 }
 

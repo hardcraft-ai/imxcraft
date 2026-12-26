@@ -1,0 +1,22 @@
+# hub-server
+
+A board's screen live in a browser, and what it measured in PostgreSQL. A technology demo, not a medical device.
+
+    board: hub-link  -- wss /ingest, its own token -->  hub-server  -- wss /live -->  browsers: the screen, drawn by the board's own code
+                                                             '------- TLS -------->  PostgreSQL + TimescaleDB
+
+- **As it is now.** A message goes to the browsers the moment it comes. The database is written on the side, in batches of a second, and a slow
+  browser or network loses messages instead of falling behind. The page shows the measured network delay.
+- **The same picture.** `crates/monitor-web` is `monitor-ui` compiled to WebAssembly: a change to the screen changes both.
+- **Only to look at.** Browsers cannot acknowledge, silence or set anything; the server has no such message.
+- **Boards call out.** A board needs no open port. It has a token of its own; the server knows only its SHA-256.
+- **Sign-in is the web server's.** hub-server serves the page only to `FRONT`, which must set `X-Authentik-Username` for whoever has signed in
+  and clear what the browser sent. `/ingest` goes past the sign-in: the token is checked here.
+
+What is kept: every value once a second with its status; battery, Wi-Fi, the sensor's radio level and lost packets and the round trip every five seconds;
+waves from real sensors; connections, sources and alarms as events. Every row says whether it was simulated. The tables are in `src/store.rs`.
+
+    sh server/build.sh                      # the page and a static program for x86-64 Linux
+    printf 'IMX_URL=wss://example.org/ingest\nIMX_TOKEN=%s\n' "$TOKEN" > /etc/default/hub-link    # on the board, mode 600; then restart hub-link
+
+The settings are listed at the top of `src/main.rs`.

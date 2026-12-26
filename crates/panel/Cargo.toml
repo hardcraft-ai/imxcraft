@@ -8,6 +8,11 @@ license.workspace = true
 
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # only to switch on run-time lookup of fontconfig, so that nothing links to C libraries
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1"

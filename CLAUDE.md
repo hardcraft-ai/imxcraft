@@ -22,13 +22,14 @@ first; `docs/requirements.fi.md` (Finnish) is the specification, and its numbers
 |---|---|
 | `vitals-core` | model, validity, alarm state machine |
 | `vitals-sim` | repeatable patient and scenarios |
-| `hub-ipc` | messages: `ui.sock`, `agent.sock`, `source.sock` |
+| `hub-ipc` | messages: `ui.sock`, `agent.sock`, `source.sock`, `view.sock` (looks only) |
 | `hubd` | owns values, alarms, sound, log |
 | `panel` | framebuffer, touch, traces without a GPU |
 | `monitor-ui` | the screen (Slint) |
 | `mcpd` | MCP server for AI agents |
 | `sensor-proto`, `sensor-link` | a Bluetooth sensor's protocol; pairing by the label's QR code and the board's camera, measurements to `hubd` |
 | `sensors/pico-w` (own workspace) | the sensor itself, on a Raspberry Pi Pico W |
+| `hub-link`, `server` (own workspace), `monitor-web` | the screen live in a browser and the measurements in PostgreSQL: `server/README.md` |
 | `display-bench` | drawing benchmark |
 
 Skills for the usual tasks are in `skills/`. Look at a rendered or real screen before saying that a visual change works.

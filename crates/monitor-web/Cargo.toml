@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "monitor-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The monitor's screen in a browser: monitor-ui's own drawing code, compiled to WebAssembly"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hub-ipc = { path = "../hub-ipc" }
+monitor-ui = { path = "../monitor-ui" }
+panel = { path = "../panel" }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+wasm-bindgen = "0.2"

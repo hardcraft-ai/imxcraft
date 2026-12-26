@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Protocol of `hubd`. Two sockets with different rights, both under `/run/imxcraft/`:
+//! Protocol of `hubd`. `view.sock` only tells: the same state and waves as for the screen, for a copy of it elsewhere. Two sockets with different rights, both under `/run/imxcraft/`:
 //! `ui.sock` is the person at the device. `agent.sock` may read, write text into its own panel, propose notes that
 //! a person decides on the device, and start simulator scenarios. `source.sock` is where a sensor adapter, a separate
 //! program, delivers measurements when `hubd` runs with `--source external`.
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{io::{self, Read, Write}, os::unix::net::UnixStream};
 
 pub const DIR: &str = "/run/imxcraft";
@@ -56,6 +57,8 @@ pub struct State {
     #[serde(default)] pub battery: Option<Battery>,
     /// None when the board has no wireless interface or it did not answer within 10 s.
     #[serde(default)] pub wifi: Option<Wifi>,
+    /// The wireless sensor in use and how it is heard; none with the simulator.
+    #[serde(default)] pub sensor: Option<Sensor>,
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
 }
@@ -105,6 +108,10 @@ pub struct Battery {
 pub struct Wifi { pub connected: bool, /// Signal level; none without a connection.
     pub dbm: Option<i32> }
 
+/// `lost`: packets that never came, of the `sent` since pairing.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Sensor { pub id: String, pub dbm: Option<i32>, pub sent: u32, pub lost: u32 }
+
 /// A short text from one of the board's own programs, for example a tag that was read: plain UTF-8, shown for [`NOTICE_S`] seconds after it was written.
 pub const NOTICE: &str = "/run/imxcraft/notice.txt";
 pub const NOTICE_S: u64 = 4;
@@ -122,6 +129,8 @@ pub enum FromSource {
     Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
     /// Radio link between sensors and hub.
     Link { up: bool },
+    /// How the sensor is heard, every few seconds.
+    Sensor(Sensor),
 }
 
 /// Socket of `sensor-link`, in [`DIR`]: only the screen and the board's button may use it, never an agent.
@@ -145,7 +154,9 @@ pub const PREVIEW_W: usize = 472;
 pub const PREVIEW_H: usize = 420;
 
 /// One end of a connection; never blocks.
+#[cfg(unix)]
 pub struct Peer { s: UnixStream, buf: Vec<u8>, pub open: bool }
+#[cfg(unix)]
 impl Peer {
     pub fn new(s: UnixStream) -> io::Result<Peer> { s.set_nonblocking(true)?; Ok(Peer { s, buf: vec![], open: true }) }
     pub fn connect(name: &str) -> io::Result<Peer> { Peer::new(UnixStream::connect(format!("{DIR}/{name}"))?) }

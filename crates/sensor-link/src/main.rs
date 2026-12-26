@@ -7,6 +7,7 @@
 //! COMMAND is the board's own: it writes 640 x 480 UYVY frames to its standard output until it is stopped.
 mod agent;
 mod att;
+mod level;
 use att::{Link, Refusal};
 use hub_ipc::{DIR, FromSource, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
 use sensor_proto::{Label, Message, Quantity, Session, Trace, Validity};
@@ -134,6 +135,7 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired:
         std::thread::sleep(Duration::from_millis(100));
     }
     let (mut first, mut last, mut waves) = (true, 0, 0u32);
+    let (mut lost, mut told) = (0, None::<Instant>);
     while !over.load(Relaxed) {
         // five packets a second: two seconds without one is a lost link
         let Some((h, p)) = link.note(Duration::from_secs(2))? else { return Ok(()) };
@@ -150,9 +152,15 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired:
         let h = hub.as_mut().unwrap();
         if std::mem::take(&mut first) { eprintln!("{label:?}: paired in {:.1} s", started.elapsed().as_secs_f32()); h.send(&FromSource::Link { up: true }); paired(); }
         // hubd counts waves only: a number is passed over just when a packet was lost
+        lost += count - last - 1;
         waves += count - last - 1 + matches!(m, Message::Wave { .. }) as u32;
         last = count;
         h.send(&for_hub(waves, age, &m));
+        if told.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            told = Some(Instant::now());
+            let id = label.address.map(|b| format!("{b:02X}")).concat();
+            h.send(&FromSource::Sensor(hub_ipc::Sensor { id, dbm: level::dbm(label.address), sent: count, lost }));
+        }
         let _ = h.receive::<hub_ipc::FromHub>(); // notices when hubd has closed
     }
     Ok(())

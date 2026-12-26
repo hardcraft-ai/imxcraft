@@ -30,7 +30,7 @@ bind_interrupts!(struct Irqs {
 
 const NAME: &str = "imxCraft sensor";
 const WAVE_US: u32 = 20_000;
-const PACKET: usize = 10; // samples: five packets a second
+const PACKET: usize = 4; // samples: a packet every 80 ms, a compromise between delay and radio time
 const _: () = assert!(PACKET <= SAMPLES);
 
 /// Measured, not yet sent. When the radio falls behind, the newest is dropped and the hub sees a gap.
