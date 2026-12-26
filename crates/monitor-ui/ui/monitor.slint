@@ -143,6 +143,7 @@ export component Monitor inherits Window {
                     : root.pair-phase == "connecting" ? (Tr.fi ? "Koodi luettu, yhdistetään…" : "Code read, connecting…")
                     : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
                     : root.pair-phase == "refused" ? (Tr.fi ? "Anturi ei hyväksynyt koodia" : "The sensor did not accept the code")
+                    : root.pair-phase == "full" ? (Tr.fi ? "Neljä anturia on jo käytössä" : "Four sensors are already in use")
                     : root.pair-phase == "not_found" ? (Tr.fi ? "Anturi ei vastaa. Onko siinä virta?" : "The sensor does not answer. Is it on?")
                     : root.pair-phase == "no_camera" ? (Tr.fi ? "Kamera ei vastaa" : "The camera does not answer") : ""; } }
         if root.source == "live": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;

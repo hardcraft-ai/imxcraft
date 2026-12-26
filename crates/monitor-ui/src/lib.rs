@@ -62,7 +62,7 @@ fn light_text(lux: f32, fi: bool) -> (String, &'static str) {
 /// Puts the pairing view on the screen; the camera's picture comes as a file.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
     ui.set_pairing(p.open);
-    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera" }.into());
+    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full" }.into());
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -97,6 +97,17 @@ pub fn render(s: &State, fi: bool) -> Screen {
     screen
 }
 
+/// One sensor: its level, or that it is being looked for or has been let go. Several: how many are heard.
+fn sensors_text(all: &[hub_ipc::Sensor], fi: bool) -> Option<String> {
+    Some(match all {
+        [] => return None,
+        [hub_ipc::Sensor { given_up: true, .. }] => if fi { "BT irrotettu" } else { "BT let go" }.into(),
+        [hub_ipc::Sensor { link: false, .. }] => if fi { "BT etsii" } else { "BT search" }.into(),
+        [s] => s.dbm.map_or("BT".into(), |d| format!("BT –{} dBm", d.abs())),
+        _ => format!("BT {}/{}", all.iter().filter(|s| s.link).count(), all.len()),
+    })
+}
+
 /// Puts one state of the hub on the screen. Nothing here decides about alarms.
 pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), fi: bool) {
     let is = |n: &str| last.values.iter().any(|v| v.name == n && v.status != "not_measured");
@@ -110,7 +121,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
         ui.set_hr(Reading { value: if v.is_some() { t.into() } else { r.value }, limits: "".into(), ..r });
     } else { ui.set_hr(reading(last, "HR", fi)); }
     ui.set_spo2(reading(last, "SpO2", fi)); ui.set_resp(reading(last, "RESP", fi));
-    let heard = last.sensor.as_ref().and_then(|s| s.dbm).map(|d| format!("BT –{} dBm", d.abs()));
+    let heard = sensors_text(&last.sensors, fi);
     ui.set_scenario(heard.as_deref().unwrap_or(scenario_name(last.scenario.as_deref().unwrap_or(""), fi)).into());
     if !last.source.is_empty() { ui.set_source(last.source.as_str().into()); }
     ui.set_clock(format!("{hour:02}{}{minute:02}", if fi { '.' } else { ':' }).into());

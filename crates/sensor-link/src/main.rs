@@ -17,6 +17,10 @@ const W: usize = 640;
 const H: usize = 480;
 const NOT_ENCRYPTED: u8 = 0x0f;
 const LOOK: Duration = Duration::from_secs(60);
+/// One try to connect.
+const LIMIT: Duration = Duration::from_secs(15);
+/// As many as hubd takes.
+const MOST: usize = 4;
 
 /// The middle of the picture as RGB for the screen. A camera that is mounted turned is the board's command's business.
 fn preview(yuv: &[u8], out: &mut [u8]) {
@@ -87,41 +91,52 @@ fn for_hub(seq: u32, age_ms: u16, m: &Message) -> FromSource {
     }
 }
 
-enum Event { Paired, Refused, NotFound, Lost }
-/// One paired sensor, kept until dropped: a link that breaks is made again with the same label.
-struct Sensor { stop: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
+enum Event { Paired, Refused, NotFound, GivenUp }
+/// One paired sensor, kept until dropped: a link that breaks is made again with the same label, for `search` at most.
+struct Sensor { label: Label, stop: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
 impl Sensor {
-    fn start(label: Label) -> Sensor {
+    fn start(label: Label, agent: Arc<agent::Keeper>, search: Duration) -> Sensor {
         let (stop, (tell, events)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
-        let over = stop.clone();
+        let (over, l) = (stop.clone(), label.clone());
         std::thread::spawn(move || {
-            let (mut hub, mut known): (Option<Peer>, bool) = (None, false);
-            let expected = agent::Expected::default();
+            let (label, mut hub, mut known, mut heard) = (l, None::<Peer>, false, Instant::now());
             let name = label.address.map(|b| format!("{b:02X}")).join(":");
-            *expected.lock().unwrap() = Some(name.clone());
-            let mut agent = None;
             while !over.load(Relaxed) {
-                // again after bluetoothd has been restarted
-                if let Err(e) = { drop(agent.take()); agent::register(expected.clone()).map(|a| agent = Some(a)) } { eprintln!("pairing agent: {e}"); }
+                agent.expect(&name);
                 // the last session's pairing is of no use to the sensor, which keeps none
                 let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-                let r = session(&label, &over, &mut hub, || { known = true; let _ = tell.send(Event::Paired); });
+                let left = if known { search.saturating_sub(heard.elapsed()) } else { LIMIT };
+                let mut up = false;
+                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; let _ = tell.send(Event::Paired); });
                 if over.load(Relaxed) { break; }
                 eprintln!("{label:?}: {}", match &r { Ok(()) => "silent".into(), Err(e) => e.to_string() });
+                if up { known = true; heard = Instant::now(); }
                 if let Some(h) = &mut hub { h.send(&FromSource::Link { up: false }); }
-                let _ = tell.send(match r { Err(Refusal::Code(_)) => Event::Refused, _ if known => Event::Lost, _ => Event::NotFound });
-                if !known { break; }
-                std::thread::sleep(Duration::from_millis(500));
+                if !known { let _ = tell.send(if matches!(r, Err(Refusal::Code(_))) { Event::Refused } else { Event::NotFound }); break; }
+                if heard.elapsed() >= search {
+                    eprintln!("{label:?}: not found in {} s, given up", search.as_secs());
+                    if let Some(h) = &mut hub { h.send(&FromSource::GivenUp); }
+                    let _ = tell.send(Event::GivenUp);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
         });
-        Sensor { stop, events }
+        Sensor { label, stop, events }
     }
 }
 impl Drop for Sensor { fn drop(&mut self) { self.stop.store(true, Relaxed); } }
 
-fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired: impl FnMut()) -> Result<(), Refusal> {
+/// The kernel's own 30 to 50 ms between two radio moments makes a pairing of some twenty messages slow, and every measurement
+/// wait. Set each time: a radio that has been started again has its defaults back. In units of 1.25 ms, 15 to 20 ms.
+fn short_interval() { for (n, v) in [("min", "12"), ("max", "16")] { let _ = std::fs::write(format!("/sys/kernel/debug/bluetooth/hci0/conn_{n}_interval"), v); } }
+
+fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, limit: Duration, mut paired: impl FnMut()) -> Result<(), Refusal> {
     let started = Instant::now();
-    let mut link = Link::connect(label.address, Duration::from_secs(15))?;
+    let id = label.address.map(|b| format!("{b:02X}")).concat();
+    short_interval();
+    let mut link = Link::connect(label.address, limit)?;
+    let connected = started.elapsed();
     link.mtu()?;
     let [hello, proof, data] = link.find([sensor_proto::SESSION, sensor_proto::PROOF, sensor_proto::DATA])?;
     let theirs = link.read(hello)?;
@@ -132,8 +147,9 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired:
     // the sensor listens to the proof only once the link is encrypted, which goes on meanwhile
     while let Err(e) = link.write(proof, &s.proof(&mine)) {
         if !matches!(e, Refusal::Code(NOT_ENCRYPTED)) || started.elapsed() > Duration::from_secs(20) { return Err(e); }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(20));
     }
+    let proven = started.elapsed();
     let (mut first, mut last, mut waves) = (true, 0, 0u32);
     let (mut lost, mut told) = (0, None::<Instant>);
     while !over.load(Relaxed) {
@@ -146,11 +162,11 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired:
             // hubd was started again; had the person let the sensor go, `over` would be set in a moment
             if hub.take().is_some() { std::thread::sleep(Duration::from_millis(300)); continue; }
             let Ok(mut h) = Peer::connect("source.sock") else { continue };
-            h.send(&FromSource::Hello { protocol: SOURCE_PROTOCOL, name: "sensor-link".into(), version: env!("CARGO_PKG_VERSION").into() });
+            h.send(&FromSource::Hello { protocol: SOURCE_PROTOCOL, name: "sensor-link".into(), version: env!("CARGO_PKG_VERSION").into(), sensor: Some(id.clone()) });
             *hub = Some(h);
         }
         let h = hub.as_mut().unwrap();
-        if std::mem::take(&mut first) { eprintln!("{label:?}: paired in {:.1} s", started.elapsed().as_secs_f32()); h.send(&FromSource::Link { up: true }); paired(); }
+        if std::mem::take(&mut first) { eprintln!("{label:?}: paired in {:.2} s (connected at {:.2}, encrypted and proven at {:.2})", started.elapsed().as_secs_f32(), connected.as_secs_f32(), proven.as_secs_f32()); h.send(&FromSource::Link { up: true }); paired(); }
         // hubd counts waves only: a number is passed over just when a packet was lost
         lost += count - last - 1;
         waves += count - last - 1 + matches!(m, Message::Wave { .. }) as u32;
@@ -158,8 +174,7 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, mut paired:
         h.send(&for_hub(waves, age, &m));
         if told.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             told = Some(Instant::now());
-            let id = label.address.map(|b| format!("{b:02X}")).concat();
-            h.send(&FromSource::Sensor(hub_ipc::Sensor { id, dbm: level::dbm(label.address), sent: count, lost }));
+            h.send(&FromSource::Sensor(hub_ipc::Sensor { id: id.clone(), dbm: level::dbm(label.address), sent: count, lost, ..Default::default() }));
         }
         let _ = h.receive::<hub_ipc::FromHub>(); // notices when hubd has closed
     }
@@ -177,6 +192,7 @@ fn main() {
         return;
     }
     let command = args.iter().position(|a| a == "--camera").and_then(|i| args.get(i + 1).cloned()).expect("--camera COMMAND");
+    let search = Duration::from_secs(args.iter().position(|a| a == "--search").map_or(180, |i| args.get(i + 1).and_then(|v| v.parse().ok()).expect("--search SECONDS")));
     let path = format!("{DIR}/{PAIR}");
     std::fs::create_dir_all(DIR).expect(DIR);
     let _ = std::fs::remove_file(&path);
@@ -184,14 +200,16 @@ fn main() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap(); // the person at the device, not an agent
     door.set_nonblocking(true).unwrap();
     let count = Arc::new(AtomicU32::new(0));
-    let (mut clients, mut camera, mut sensor): (Vec<Peer>, Option<Camera>, Option<Sensor>) = (vec![], None, None);
+    let agent = Arc::new(agent::Keeper::new());
+    // `new`: the sensor whose label was just shown; the window tells how it goes
+    let (mut clients, mut camera, mut sensors, mut new): (Vec<Peer>, Option<Camera>, Vec<Sensor>, Option<Label>) = (vec![], None, vec![], None);
     let (mut state, mut sent, mut until) = (PairState::default(), PairState::default(), Instant::now());
     loop {
         std::thread::sleep(Duration::from_millis(if camera.is_some() { 15 } else { 50 }));
         while let Ok((c, _)) = door.accept() { if clients.len() < 4 && let Ok(mut p) = Peer::new(c) { p.send(&state); clients.push(p); } }
         for r in clients.iter_mut().flat_map(|p| p.receive::<PairRequest>()) {
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
-            if matches!(r, PairRequest::Forget) { sensor = None; state.paired = false; }
+            if matches!(r, PairRequest::Forget) { for s in sensors.drain(..) { agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
             else if camera.is_none() {
@@ -205,13 +223,18 @@ fn main() {
         let mut ended = false;
         if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => found = Some(l), None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }
-        if let Some(l) = found { camera = None; state.phase = PairPhase::Connecting; state.paired = false; sensor = Some(Sensor::start(l)); until = Instant::now() + Duration::from_secs(30); }
-        if let Some(s) = &sensor { for e in s.events.try_iter() { match e {
-            Event::Paired => { state.paired = true; if state.phase == PairPhase::Connecting { state.phase = PairPhase::Paired; until = Instant::now() + Duration::from_secs(2); } }
-            Event::Lost => {}
-            Event::Refused | Event::NotFound if state.phase == PairPhase::Connecting => { state.phase = if matches!(e, Event::Refused) { PairPhase::Refused } else { PairPhase::NotFound }; until = Instant::now() + Duration::from_secs(5); }
-            _ => {}
-        } } }
+        if let Some(l) = found {
+            camera = None;
+            sensors.retain(|s| s.label.address != l.address);
+            if sensors.len() == MOST { state.phase = PairPhase::Full; until = Instant::now() + Duration::from_secs(5); }
+            else { state.phase = PairPhase::Connecting; new = Some(l.clone()); sensors.push(Sensor::start(l, agent.clone(), search)); until = Instant::now() + Duration::from_secs(30); }
+        }
+        sensors.retain(|s| s.events.try_iter().all(|e| {
+            let shown = new.as_ref().is_some_and(|n| n.address == s.label.address) && state.phase == PairPhase::Connecting;
+            let (phase, seconds, stays) = match e { Event::Paired => { state.paired = true; (PairPhase::Paired, 2, true) } Event::Refused => (PairPhase::Refused, 5, false), Event::NotFound => (PairPhase::NotFound, 5, false), Event::GivenUp => return false };
+            if shown { state.phase = phase; until = Instant::now() + Duration::from_secs(seconds); }
+            stays
+        }));
         if state.open && Instant::now() > until { state.open = false; camera = None; }
         if !state.open && camera.is_none() && state.phase != PairPhase::Connecting { state.phase = PairPhase::Closed; }
         state.frame = count.load(Relaxed);

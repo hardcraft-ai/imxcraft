@@ -28,7 +28,7 @@ pub struct RadioSpi<'d, PIO: Instance, const SM: usize> {
 
 impl<'d, PIO: Instance, const SM: usize> RadioSpi<'d, PIO, SM> {
     /// `divider` divides the system clock for the state machine; the bus clock is half of that. 2 on an RP2040 at
-    /// 125 MHz: a 31 MHz bus, under the radio's 50 MHz.
+    /// 125 MHz: a 31 MHz bus, 3 at 200 MHz: 33 MHz; under the radio's 50 MHz.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         common: &mut Common<'d, PIO>,

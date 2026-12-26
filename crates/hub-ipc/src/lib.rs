@@ -57,8 +57,8 @@ pub struct State {
     #[serde(default)] pub battery: Option<Battery>,
     /// None when the board has no wireless interface or it did not answer within 10 s.
     #[serde(default)] pub wifi: Option<Wifi>,
-    /// The wireless sensor in use and how it is heard; none with the simulator.
-    #[serde(default)] pub sensor: Option<Sensor>,
+    /// The wireless sensors in use and how each is heard; none with the simulator.
+    #[serde(default)] pub sensors: Vec<Sensor>,
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
 }
@@ -110,7 +110,11 @@ pub struct Wifi { pub connected: bool, /// Signal level; none without a connecti
 
 /// `lost`: packets that never came, of the `sent` since pairing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct Sensor { pub id: String, pub dbm: Option<i32>, pub sent: u32, pub lost: u32 }
+pub struct Sensor {
+    pub id: String, pub dbm: Option<i32>, pub sent: u32, pub lost: u32,
+    /// Set by hubd. `given_up`: the link has been down so long that it is no longer looked for; the person shows a label again.
+    #[serde(default)] pub link: bool, #[serde(default)] pub given_up: bool,
+}
 
 /// A short text from one of the board's own programs, for example a tag that was read: plain UTF-8, shown for [`NOTICE_S`] seconds after it was written.
 pub const NOTICE: &str = "/run/imxcraft/notice.txt";
@@ -121,14 +125,17 @@ pub const SOURCE_PROTOCOL: u32 = 1;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromSource {
-    /// First message; another protocol number is refused (HAL-03).
-    Hello { protocol: u32, name: String, version: String },
+    /// First message; another protocol number is refused (HAL-03). `sensor`: whose measurements these are. Several adapters may
+    /// be there at a time, each for a sensor of its own; one with the same sensor replaces the earlier one.
+    Hello { protocol: u32, name: String, version: String, #[serde(default)] sensor: Option<String> },
     /// `name`: HR, SpO2, RESP, TEMP, LUX. `validity`: valid, questionable, invalid, sensor_off.
     Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
     /// `kind`: ecg, ppg, resp, light. Samples 0..1000 for display; `age_ms` is the age of the first one.
     Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
     /// Radio link between sensors and hub.
     Link { up: bool },
+    /// The sensor is no longer looked for. The alarm stays until the person pairs a sensor or lets this one go.
+    GivenUp,
     /// How the sensor is heard, every few seconds.
     Sensor(Sensor),
 }
@@ -144,7 +151,8 @@ pub enum PairRequest { Open, Close, /// The button: opens, or closes what is ope
 #[serde(rename_all = "snake_case")]
 pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
     OtherCode, Connecting, Paired, /// The sensor does not know the label's key.
-    Refused, NotFound, NoCamera }
+    Refused, NotFound, NoCamera, /// Another sensor does not fit.
+    Full }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32 }

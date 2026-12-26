@@ -25,7 +25,7 @@ pub fn wall_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().
 struct Board { out: broadcast::Sender<Arc<str>>, now: Mutex<Now> }
 #[derive(Default)]
 struct Now { state: Option<Arc<str>>, waves: VecDeque<(Instant, Arc<str>)>, connection: u64, since_ms: i64, rtt_ms: Option<f32> }
-struct App { boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, front: IpAddr }
+struct App { boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, front: IpAddr, page: String }
 type S = Shared<Arc<App>>;
 
 impl App {
@@ -129,11 +129,12 @@ async fn viewer(b: Arc<Board>, mut ws: WebSocket) {
 
 async fn boards(Shared(app): S, ConnectInfo(from): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
     if !app.person(from, &h) { return no(); }
-    Json(app.names().into_iter().map(|(name, _)| {
+    // a page that has stayed open sees from this that there is a newer one
+    ([("x-page", app.page.clone())], Json(app.names().into_iter().map(|(name, _)| {
         let b = app.board(&name); let n = b.now.lock().unwrap();
         let s = n.state.as_ref().and_then(|s| serde_json::from_str::<State>(s).ok());
         serde_json::json!({ "name": name, "online": s.is_some(), "since_ms": n.since_ms, "source": s.map(|s| s.source) })
-    }).collect::<Vec<_>>()).into_response()
+    }).collect::<Vec<_>>())).into_response()
 }
 #[derive(serde::Deserialize)]
 struct Span { board: String, hours: f64 }
@@ -162,7 +163,11 @@ async fn file(Shared(app): S, ConnectInfo(from): ConnectInfo<SocketAddr>, h: Hea
 async fn main() {
     let var = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
     let store = match var("PG") { Some(pg) => Some(store::Store::start(pg, &var("PG_CA").expect("PG_CA")).await), None => None };
-    let app = Arc::new(App { boards: Default::default(), store, devices: var("DEVICES").expect("DEVICES"), web: var("WEB").expect("WEB").into(), front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
+    let web: std::path::PathBuf = var("WEB").expect("WEB").into();
+    let mut sum = Sha256::new();
+    for f in ["index.html", "page.js", "monitor_web_bg.wasm"] { sum.update(std::fs::read(web.join(f)).unwrap_or_default()); }
+    let page = sum.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let app = Arc::new(App { boards: Default::default(), store, page, devices: var("DEVICES").expect("DEVICES"), web, front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
     let r = Router::new().route("/ingest", get(ingest)).route("/live", get(live)).route("/api/boards", get(boards)).route("/api/history", get(history))
         .route("/healthz", get(async |Shared(a): S| if a.store.as_ref().is_none_or(|s| s.up()) { (StatusCode::OK, "ok") } else { (StatusCode::SERVICE_UNAVAILABLE, "no database") }))
         .route("/", get(file)).route("/{name}", get(file)).with_state(app);

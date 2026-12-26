@@ -31,7 +31,7 @@ enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: ex
 impl Feed {
     fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } => s, Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x } }
     fn scenario(&self) -> Option<String> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s.scenario().id().into()) } else { None } }
-    fn sensor(&self, now: u64) -> Option<hub_ipc::Sensor> { match self { Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x.sensor(now), _ => None } }
+    fn sensors(&self, now: u64) -> Vec<hub_ipc::Sensor> { match self { Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x.sensors(now), _ => vec![] } }
     /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
     fn arrived(&mut self, now: u64) -> bool {
         let Feed::Auto { adapter, live: live @ false, .. } = self else { return false };
@@ -110,7 +110,7 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc
     }).collect();
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensor: sim.sensor(now), notice: notice(hub_ipc::NOTICE) }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensors: sim.sensors(now), notice: notice(hub_ipc::NOTICE) }
 }
 
 fn main() {
@@ -133,6 +133,7 @@ fn main() {
     let mut charge = battery(hub_ipc::BATTERY);
     let radio = wifi::Watch::start();
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
+    let mut told = None;
     loop {
         std::thread::sleep(Duration::from_millis(20));
         let now = mono() - epoch;
@@ -214,6 +215,9 @@ fn main() {
             history.rows.push_back(Param::ALL.map(|p| match engine.shown(p, now) { Shown::Value(v) | Shown::Questionable(v) => Some(v), _ => None }));
         }
         prev = now;
+        // a link that breaks or a value that loses its validity is told at once, not with the next regular message
+        let faults = Some((engine.link_up(), Param::ALL.map(|p| std::mem::discriminant(&engine.shown(p, now)))));
+        if faults != told { told = faults; changed = true; }
         if changed || now - sent >= 250 {
             sent = now;
             let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, &radio, now, epoch));

@@ -113,9 +113,9 @@ async fn insert(c: &Client, rows: &[Row]) -> Result<(), tokio_postgres::Error> {
 
 struct Piece { at_ms: u64, period_us: u32, seq: u32, samples: Vec<i16> }
 /// What one connection of a board has told, turned into rows.
-pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, String>, link: Option<bool>, sensor: Option<String>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
+pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, String>, sensors: HashMap<String, &'static str>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
 impl Book {
-    pub fn new(store: Option<Store>, board: String) -> Book { Book { store, board: board.into(), offset: None, second: u64::MAX, source: String::new(), alerts: HashMap::new(), link: None, sensor: None, rtt: None, pieces: HashMap::new() } }
+    pub fn new(store: Option<Store>, board: String) -> Book { Book { store, board: board.into(), offset: None, second: u64::MAX, source: String::new(), alerts: HashMap::new(), sensors: HashMap::new(), rtt: None, pieces: HashMap::new() } }
     fn put(&self, r: Row) { if let Some(s) = &self.store { s.put(r); } }
     pub fn event(&self, kind: &str, detail: Json) { self.put(Row::Event { at: crate::wall_ms(), board: self.board.clone(), kind: kind.into(), detail }); }
     pub fn rtt(&mut self, ms: f32) { self.rtt = Some(ms); }
@@ -143,13 +143,14 @@ impl Book {
         self.offset = Some(match self.offset { Some(o) if (ahead - o).abs() < 5_000 => o.min(ahead), _ => ahead });
         if s.source != self.source {
             for k in self.pieces.keys().cloned().collect::<Vec<_>>() { self.close(&k); }
-            self.source = s.source.clone(); self.link = None;
+            self.source = s.source.clone(); self.sensors.clear();
             self.event("source", json!({ "source": s.source, "version": s.source_version }));
         }
         let at = self.wall(s.now_ms);
-        let sensor = s.sensor.as_ref().map(|x| x.id.clone());
-        if s.source == "live" && self.link != Some(s.link) { self.event("sensor link", json!({ "up": s.link })); self.link = Some(s.link); }
-        if sensor.is_some() && sensor != self.sensor { self.event("sensor", json!({ "id": sensor })); self.sensor = sensor; }
+        for x in &s.sensors {
+            let how = if x.given_up { "given up" } else if x.link { "up" } else { "down" };
+            if self.sensors.insert(x.id.clone(), how) != Some(how) { self.event("sensor", json!({ "id": x.id, "link": how })); }
+        }
         let mut gone = std::mem::take(&mut self.alerts);
         for a in &s.alerts {
             if gone.remove(&a.id).as_ref() != Some(&a.phase) { self.event("alarm", json!({ "id": a.id, "priority": a.priority, "phase": a.phase, "source": s.source })); }
@@ -164,9 +165,9 @@ impl Book {
         if self.second % 5 != 0 { return; }
         if let Some(b) = &s.battery { put("BATTERY", Some(b.percent as f32), if b.charging { "charging" } else { "valid" }, "board"); }
         if let Some(w) = &s.wifi { put("WIFI", w.dbm.map(|d| d as f32), if w.connected { "valid" } else { "off" }, "board"); }
-        if let Some(x) = &s.sensor {
-            put("BT", x.dbm.map(|d| d as f32), "valid", "board");
-            put("BT_LOSS", Some(100.0 * x.lost as f32 / x.sent.max(1) as f32), "valid", "board");
+        for x in &s.sensors {
+            put(&format!("BT {}", x.id), x.dbm.map(|d| d as f32), if x.link { "valid" } else { "off" }, "board");
+            if x.link { put(&format!("BT_LOSS {}", x.id), Some(100.0 * x.lost as f32 / x.sent.max(1) as f32), "valid", "board"); }
         }
         if let Some(r) = self.rtt { put("RTT", Some(r), "valid", "board"); }
     }

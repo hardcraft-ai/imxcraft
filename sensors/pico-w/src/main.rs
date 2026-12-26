@@ -224,7 +224,10 @@ async fn give(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPo
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = embassy_rp::init(Default::default());
+    // 200 MHz is within the chip's rating at 1.15 V: a link that comes back waits a second for the pairing's arithmetic
+    let mut clocks = embassy_rp::clocks::ClockConfig::system_freq(200_000_000).unwrap();
+    clocks.core_voltage = embassy_rp::clocks::CoreVoltage::V1_15;
+    let p = embassy_rp::init(embassy_rp::config::Config::new(clocks));
     let mut dog = Watchdog::new(p.WATCHDOG);
     dog.start(Duration::from_secs(8));
     let me = identity();
@@ -238,7 +241,7 @@ async fn main(spawner: Spawner) {
     let nvram = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/nvram_rp2040.bin"));
     let btfw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_btfw.bin"));
     let mut pio = pio::Pio::new(p.PIO0, Irqs);
-    let spi = radio_spi::RadioSpi::new(&mut pio.common, pio.sm0, 2, pio.irq0, Output::new(p.PIN_25, Level::High), p.PIN_24, p.PIN_29, dma::Channel::new(p.DMA_CH0, Irqs));
+    let spi = radio_spi::RadioSpi::new(&mut pio.common, pio.sm0, 3, pio.irq0, Output::new(p.PIN_25, Level::High), p.PIN_24, p.PIN_29, dma::Channel::new(p.DMA_CH0, Irqs));
     static RADIO: StaticCell<cyw43::State> = StaticCell::new();
     let (_net, bt, mut control, runner) = cyw43::new_with_bluetooth(RADIO.init(cyw43::State::new()), Output::new(p.PIN_23, Level::Low), spi, fw, btfw, nvram).await;
     spawner.spawn(radio_task(runner).unwrap());

@@ -20,3 +20,17 @@ waves from real sensors; connections, sources and alarms as events. Every row sa
     printf 'IMX_URL=wss://example.org/ingest\nIMX_TOKEN=%s\n' "$TOKEN" > /etc/default/hub-link    # on the board, mode 600; then restart hub-link
 
 The settings are listed at the top of `src/main.rs`.
+
+## How fast
+
+Measured on an i.MX 7Dual with a Pico W sensor (a power cut of the sensor, three times; board and browser clocks compared to 1.5 ms):
+
+| | |
+|---|---|
+| state from the board to a browser in the same house | median 1 ms over the fastest, 90 % within 8 ms |
+| dead sensor to the browser's "searching" | 0.47 s, of which 0.42 s is the radio's own supervision time |
+| the board's alarm to the browser | 42 to 54 ms (the alarm itself waits 2 s by its rule) |
+| sensor started again to measurements in the browser | 3.2 s: 2 s until it answers, 1 s pairing with fresh keys |
+
+A sensor that is lost is looked for three minutes (`sensor-link --search`). Then it is let go, the alarm stays, and the person shows a label to the
+camera: the same sensor or another. Four sensors fit at a time.
