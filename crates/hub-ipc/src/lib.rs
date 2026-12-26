@@ -54,6 +54,8 @@ pub struct State {
     #[serde(default)] pub agent: AgentView,
     /// None when the board has no gauge or it has gone silent.
     #[serde(default)] pub battery: Option<Battery>,
+    /// None when the board has no wireless interface or it did not answer within 10 s.
+    #[serde(default)] pub wifi: Option<Wifi>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Value {
@@ -94,6 +96,10 @@ pub struct Battery {
     /// The gauge's own estimate at the present load; none while charging or when it is not known.
     #[serde(default)] pub minutes_left: Option<u32>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Wifi { pub connected: bool, /// Signal level; none without a connection.
+    pub dbm: Option<i32> }
 
 pub const SOURCE_PROTOCOL: u32 = 1;
 /// From a sensor adapter. Ages are relative, so that the adapter needs no common clock.

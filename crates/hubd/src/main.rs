@@ -4,6 +4,7 @@
 mod desk;
 mod external;
 mod sound;
+mod wifi;
 use hub_ipc::{Alert, Bucket, DIR, FromHub, Peer, State, ToHub, Value};
 use std::{collections::VecDeque, io::Write, os::unix::{fs::PermissionsExt, net::UnixListener}, time::Duration};
 use vitals_core::*;
@@ -65,7 +66,7 @@ fn rules(e: &Engine) -> Vec<hub_ipc::Rule> {
     }).collect()
 }
 
-fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, now: u64, epoch: u64) -> State {
+fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, wifi: &wifi::Watch, now: u64, epoch: u64) -> State {
     let values = Param::ALL.map(|p| {
         let (status, value, age_ms) = match e.shown(p, now) {
             Shown::NotMeasured => ("not_measured", None, None),
@@ -86,7 +87,7 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc
     }).collect();
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone() }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now() }
 }
 
 fn main() {
@@ -106,6 +107,7 @@ fn main() {
     let mut history = History { rows: VecDeque::new() };
     let (mut uis, mut agents): (Vec<Peer>, Vec<Peer>) = (vec![], vec![]);
     let mut charge = battery(hub_ipc::BATTERY);
+    let radio = wifi::Watch::start();
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
     loop {
         std::thread::sleep(Duration::from_millis(20));
@@ -186,7 +188,7 @@ fn main() {
         prev = now;
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, now, epoch));
+            let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, &radio, now, epoch));
             uis.iter_mut().for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }

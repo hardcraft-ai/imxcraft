@@ -28,6 +28,11 @@ fn battery_text(b: &hub_ipc::Battery, fi: bool) -> String {
     format!("{} % {left}", b.percent)
 }
 
+/// Bars 0..4; the number beside them is the measurement.
+fn wifi_view(w: &hub_ipc::Wifi, fi: bool) -> (i32, String) {
+    match w { hub_ipc::Wifi { connected: false, .. } => (0, if fi { "ei Wi-Fiä" } else { "no Wi-Fi" }.into()), hub_ipc::Wifi { dbm: Some(d), .. } => ([-85, -75, -67, -55].iter().filter(|l| d >= *l).count() as i32, format!("{}{} dBm", if *d < 0 { "–" } else { "" }, d.abs())), _ => (0, "Wi-Fi ?".into()) }
+}
+
 fn render(s: &State, fi: bool) -> Screen {
     let mut screen = Screen::memory(480, 800);
     let ui = Monitor::new().unwrap();
@@ -58,6 +63,7 @@ fn show(ui: &Monitor, last: &State, mono: u64, fi: bool) {
         None => { ui.set_alarm_id(0); ui.set_phase("".into()); }
     }
     ui.set_battery(last.battery.as_ref().map_or(-1, |b| b.percent as i32)); ui.set_battery_text(last.battery.as_ref().map(|b| battery_text(b, fi)).unwrap_or_default().into());
+    let (bars, text) = last.wifi.as_ref().map_or((-1, String::new()), |w| wifi_view(w, fi)); ui.set_wifi_bars(bars); ui.set_wifi_text(text.into());
     ui.set_pause_left(last.audio_pause_left_s.unwrap_or(0) as i32);
     ui.set_ai_on(last.agent.enabled); ui.set_ai_here(last.agent.client.is_some());
     ui.set_ai_text(last.agent.text.as_deref().map(|t| format!("{t} ({})", last.agent.model.as_deref().unwrap_or("?"))).unwrap_or_default().into());
@@ -125,7 +131,7 @@ fn main() {
         }
         asked.borrow_mut().clear();
         let ok = heard != 0 && mono - heard < 1_500;
-        if !ok { last.values.clear(); last.alerts.clear(); last.battery = None; last.agent.text = None; last.agent.proposal = None; }
+        if !ok { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.agent.text = None; last.agent.proposal = None; }
         *waiting.borrow_mut() = last.agent.proposal.as_ref().map_or(0, |p| p.id);
         *next.borrow_mut() = SCENARIOS.iter().position(|s| Some(*s) == last.scenario.as_deref()).unwrap_or(0);
 
@@ -154,6 +160,10 @@ mod tests {
     fn state(alert: Option<(&str, &str)>, agent: AgentView) -> State {
         State { source: "sim".into(), scenario: Some("stable".into()), link: true, values: vec![value("HR", Some(188.0), "valid"), value("SpO2", None, "sensor_off"), value("RESP", Some(16.0), "questionable")],
             alerts: alert.map(|(p, f)| Alert { id: 2, priority: p.into(), technical: false, phase: f.into(), since_ms: 0 }).into_iter().collect(), agent, ..Default::default() }
+    }
+    #[test] fn wifi_bars_follow_the_level() {
+        let w = |connected, dbm| wifi_view(&hub_ipc::Wifi { connected, dbm }, true);
+        assert_eq!([w(true, Some(-46)), w(true, Some(-58)), w(true, Some(-90)), w(false, None)], [(4, "–46 dBm".into()), (3, "–58 dBm".into()), (0, "–90 dBm".into()), (0, "ei Wi-Fiä".into())]);
     }
     #[test] fn battery_time_is_rounded_down() {
         let t = |m, charging, fi| battery_text(&hub_ipc::Battery { percent: 84, charging, minutes_left: m }, fi);

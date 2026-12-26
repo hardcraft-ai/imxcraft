@@ -58,7 +58,7 @@ export component Monitor inherits Window {
     in property <int> alarm-id; in property <string> priority; in property <string> phase; in property <int> more; in property <bool> blink-on: true;
     in property <int> pause-left;
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
-    in property <string> proposal; in property <int> battery: -1; in property <string> battery-text;
+    in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
 
     Rectangle { y: 0; height: 72px; background: #3b3f5c;
@@ -67,13 +67,24 @@ export component Monitor inherits Window {
         Text { y: 36px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "EI KLIINISEEN KÄYTTÖÖN" : "NOT FOR CLINICAL USE"; font-size: 26px; color: white; }
         TouchArea { clicked => { root.next-scenario(); } }
     }
-    Small { x: 10px; y: 84px; text: "DEMO-0001"; color: Ink.text; }
-    Small { x: 170px; y: 84px; text: root.scenario; }
+    Small { x: 10px; y: 70px; text: "DEMO-0001"; color: Ink.text; }
+    Small { x: 170px; y: 70px; text: root.scenario; }
     // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
-    Small { x: 322px; y: 84px; text: !root.ai-on ? "–" : root.ai-here ? "AI" : ""; color: #a99be8; }
+    Small { x: 322px; y: 70px; text: !root.ai-on ? "–" : root.ai-here ? "AI" : ""; color: #a99be8; }
     TouchArea { x: 160px; y: 72px; width: 320px; height: 56px; clicked => { root.ai-switch(!root.ai-on); } }
-    Small { x: 376px; y: 84px; text: root.clock; color: Ink.text; }
-    Rectangle { x: 456px; y: 92px; width: 14px; height: 14px; border-radius: 7px; background: root.beat && root.hub-ok ? Ink.text : #5a4e42; }
+    Small { x: 376px; y: 70px; text: root.clock; color: Ink.text; }
+    Rectangle { x: 456px; y: 79px; width: 14px; height: 14px; border-radius: 7px; background: root.beat && root.hub-ok ? Ink.text : #5a4e42; }
+    // second status row
+    if root.wifi-bars >= 0: Rectangle { x: 10px; y: 98px; width: 220px; height: 30px;
+        for i in 4: Rectangle { x: i * 9px; y: 25px - self.height; width: 6px; height: 6px + i * 4px; background: i < root.wifi-bars ? Ink.second : #5a4e42; }
+        Small { x: 46px; y: 0; text: root.wifi-text; color: root.wifi-bars == 0 ? Ink.text : Ink.second; } }
+    // battery: no alarm colours; at 15 % and under the outline and text brighten
+    if root.battery >= 0: Rectangle { x: 220px; y: 98px; width: 258px; height: 30px;
+        property <color> ink: root.battery <= 15 ? Ink.text : Ink.second;
+        Rectangle { x: 0; y: 7px; width: 36px; height: 18px; border-width: 2px; border-color: parent.ink; border-radius: 3px;
+            Rectangle { x: 4px; y: 4px; width: 28px * root.battery / 100; height: 10px; background: parent.border-color; } }
+        Rectangle { x: 36px; y: 12px; width: 3px; height: 8px; background: parent.ink; }
+        Small { x: 46px; y: 0; text: root.battery-text; color: parent.ink; } }
 
     // alarm area: filled red, yellow and cyan are used nowhere else (COL-08)
     property <bool> alarm: root.alarm-id != 0;
@@ -96,13 +107,6 @@ export component Monitor inherits Window {
     Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: "%"; tint: #9dbbff; }
     Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
     Small { x: 10px; y: 489px; text: Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
-    // battery: no alarm colours; at 15 % and under the outline and text brighten
-    if root.battery >= 0: Rectangle { x: 88px; y: 489px; width: 232px; height: 30px;
-        property <color> ink: root.battery <= 15 ? Ink.text : Ink.second;
-        Rectangle { x: 0; y: 7px; width: 36px; height: 18px; border-width: 2px; border-color: parent.ink; border-radius: 3px;
-            Rectangle { x: 4px; y: 4px; width: 28px * root.battery / 100; height: 10px; background: parent.border-color; } }
-        Rectangle { x: 36px; y: 12px; width: 3px; height: 8px; background: parent.ink; }
-        Small { x: 46px; y: 0; text: root.battery-text; color: parent.ink; } }
     Small { x: 330px; y: 489px; text: Tr.fi ? "12,5 mm/s" : "12.5 mm/s"; }
     // y 520–647: trace, drawn outside Slint
 
