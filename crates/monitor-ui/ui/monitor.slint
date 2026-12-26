@@ -58,7 +58,7 @@ export component Monitor inherits Window {
     in property <int> alarm-id; in property <string> priority; in property <string> phase; in property <int> more; in property <bool> blink-on: true;
     in property <int> pause-left;
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
-    in property <string> proposal;
+    in property <string> proposal; in property <int> battery: -1; in property <string> battery-text;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
 
     Rectangle { y: 0; height: 72px; background: #3b3f5c;
@@ -96,6 +96,13 @@ export component Monitor inherits Window {
     Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: "%"; tint: #9dbbff; }
     Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
     Small { x: 10px; y: 489px; text: Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
+    // battery: no alarm colours; at 15 % and under the outline and text brighten
+    if root.battery >= 0: Rectangle { x: 88px; y: 489px; width: 232px; height: 30px;
+        property <color> ink: root.battery <= 15 ? Ink.text : Ink.second;
+        Rectangle { x: 0; y: 7px; width: 36px; height: 18px; border-width: 2px; border-color: parent.ink; border-radius: 3px;
+            Rectangle { x: 4px; y: 4px; width: 28px * root.battery / 100; height: 10px; background: parent.border-color; } }
+        Rectangle { x: 36px; y: 12px; width: 3px; height: 8px; background: parent.ink; }
+        Small { x: 46px; y: 0; text: root.battery-text; color: parent.ink; } }
     Small { x: 330px; y: 489px; text: Tr.fi ? "12,5 mm/s" : "12.5 mm/s"; }
     // y 520–647: trace, drawn outside Slint
 

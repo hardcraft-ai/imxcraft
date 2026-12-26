@@ -23,6 +23,11 @@ fn scenario_name(id: &str, fi: bool) -> &str {
     match id { "stable" => "vakaa", "desaturation" => "happi laskee", "tachycardia" => "syke nousee", "sensor-off" => "anturi irti", "radio-loss" => "radiokatko", "noisy" => "häiriöitä", o => o }
 }
 
+fn battery_text(b: &hub_ipc::Battery, fi: bool) -> String {
+    let left = match b.minutes_left { _ if b.charging => if fi { "lataa" } else { "charging" }.into(), None => String::new(), Some(m) if m < 120 => format!("~{} min", m / 5 * 5), Some(m) => format!("~{} h", m / 60) };
+    format!("{} % {left}", b.percent)
+}
+
 fn render(s: &State, fi: bool) -> Screen {
     let mut screen = Screen::memory(480, 800);
     let ui = Monitor::new().unwrap();
@@ -52,6 +57,7 @@ fn show(ui: &Monitor, last: &State, mono: u64, fi: bool) {
         }
         None => { ui.set_alarm_id(0); ui.set_phase("".into()); }
     }
+    ui.set_battery(last.battery.as_ref().map_or(-1, |b| b.percent as i32)); ui.set_battery_text(last.battery.as_ref().map(|b| battery_text(b, fi)).unwrap_or_default().into());
     ui.set_pause_left(last.audio_pause_left_s.unwrap_or(0) as i32);
     ui.set_ai_on(last.agent.enabled); ui.set_ai_here(last.agent.client.is_some());
     ui.set_ai_text(last.agent.text.as_deref().map(|t| format!("{t} ({})", last.agent.model.as_deref().unwrap_or("?"))).unwrap_or_default().into());
@@ -119,7 +125,7 @@ fn main() {
         }
         asked.borrow_mut().clear();
         let ok = heard != 0 && mono - heard < 1_500;
-        if !ok { last.values.clear(); last.alerts.clear(); last.agent.text = None; last.agent.proposal = None; }
+        if !ok { last.values.clear(); last.alerts.clear(); last.battery = None; last.agent.text = None; last.agent.proposal = None; }
         *waiting.borrow_mut() = last.agent.proposal.as_ref().map_or(0, |p| p.id);
         *next.borrow_mut() = SCENARIOS.iter().position(|s| Some(*s) == last.scenario.as_deref()).unwrap_or(0);
 
@@ -148,6 +154,10 @@ mod tests {
     fn state(alert: Option<(&str, &str)>, agent: AgentView) -> State {
         State { source: "sim".into(), scenario: Some("stable".into()), link: true, values: vec![value("HR", Some(188.0), "valid"), value("SpO2", None, "sensor_off"), value("RESP", Some(16.0), "questionable")],
             alerts: alert.map(|(p, f)| Alert { id: 2, priority: p.into(), technical: false, phase: f.into(), since_ms: 0 }).into_iter().collect(), agent, ..Default::default() }
+    }
+    #[test] fn battery_time_is_rounded_down() {
+        let t = |m, charging, fi| battery_text(&hub_ipc::Battery { percent: 84, charging, minutes_left: m }, fi);
+        assert_eq!([t(Some(408), false, true), t(Some(119), false, true), t(None, false, true).trim().into(), t(None, true, true), t(None, true, false)], ["84 % ~6 h", "84 % ~115 min", "84 %", "84 % lataa", "84 % charging"]);
     }
     fn count(s: &Screen, c: u32, y: std::ops::Range<usize>) -> usize { s.ram[y.start * s.w..y.end * s.w].iter().filter(|p| p.0 == c).count() }
     const BANNER: u32 = 0x3b3f5c;

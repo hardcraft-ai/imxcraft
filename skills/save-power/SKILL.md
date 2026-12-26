@@ -32,6 +32,12 @@ Three separate things. Do them in this order; each works without the next.
 
 **A monitor that raises alarms must not suspend while it monitors.** Dim the display instead, and let suspend be a state that a person chooses.
 
+## Battery on the screen
+
+A small program of the board's own reads the gauge and writes `/run/imxcraft/battery.json` whole (write aside, then rename) every 10 s:
+`{"percent": 84, "charging": false, "minutes_left": 408}`; `minutes_left` is null when unknown. `hubd` ignores a file older than a minute, so a dead gauge
+leaves an empty place, not an old number. Agents see it in `get_device_status`.
+
 ## What to say
 
 CPU load is not power. Memory, buses, display and radio run regardless of load. Do not turn a load figure into battery life; measure current first.

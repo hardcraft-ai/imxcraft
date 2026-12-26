@@ -35,6 +35,13 @@ impl Feed {
     }
 }
 
+/// A file that nobody renews tells nothing: older than a minute is the same as none.
+fn battery(path: &str) -> Option<hub_ipc::Battery> {
+    let fresh = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()? < Duration::from_secs(60);
+    let b: hub_ipc::Battery = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (fresh && b.percent <= 100).then_some(b)
+}
+
 /// One value a second and parameter for an hour; `None` where nothing usable was measured.
 struct History { rows: VecDeque<[Option<f32>; 4]> }
 impl History {
@@ -58,7 +65,7 @@ fn rules(e: &Engine) -> Vec<hub_ipc::Rule> {
     }).collect()
 }
 
-fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, now: u64, epoch: u64) -> State {
+fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, now: u64, epoch: u64) -> State {
     let values = Param::ALL.map(|p| {
         let (status, value, age_ms) = match e.shown(p, now) {
             Shown::NotMeasured => ("not_measured", None, None),
@@ -79,7 +86,7 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, now: u64, epoch: u64) ->
     }).collect();
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone() }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone() }
 }
 
 fn main() {
@@ -98,6 +105,7 @@ fn main() {
     let mut desk = desk::Desk::new();
     let mut history = History { rows: VecDeque::new() };
     let (mut uis, mut agents): (Vec<Peer>, Vec<Peer>) = (vec![], vec![]);
+    let mut charge = battery(hub_ipc::BATTERY);
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
     loop {
         std::thread::sleep(Duration::from_millis(20));
@@ -171,16 +179,31 @@ fn main() {
         speaker.set(engine.sound(), now);
         if engine.reminder_due(prev, now) { speaker.remind(); }
         if now / 1_000 > prev / 1_000 {
+            charge = battery(hub_ipc::BATTERY);
             if history.rows.len() == 3_600 { history.rows.pop_front(); }
             history.rows.push_back(Param::ALL.map(|p| match engine.shown(p, now) { Shown::Value(v) | Shown::Questionable(v) => Some(v), _ => None }));
         }
         prev = now;
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(state(&engine, &mut feed, &desk, now, epoch));
+            let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, now, epoch));
             uis.iter_mut().for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }
         uis.retain(|p| p.open); agents.retain(|p| p.open);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test] fn battery_needs_a_fresh_and_sound_file() {
+        let p = std::env::temp_dir().join(format!("battery-{}.json", std::process::id())); let f = p.to_str().unwrap();
+        assert_eq!(super::battery(f), None);
+        std::fs::write(f, r#"{"percent":84,"charging":false,"minutes_left":408}"#).unwrap();
+        assert_eq!(super::battery(f), Some(hub_ipc::Battery { percent: 84, charging: false, minutes_left: Some(408) }));
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(61)).unwrap();
+        assert_eq!(super::battery(f), None);
+        for bad in ["", r#"{"percent":101,"charging":false}"#, r#"{"percent":-1,"charging":false}"#] { std::fs::write(f, bad).unwrap(); assert_eq!(super::battery(f), None); }
+        std::fs::remove_file(f).unwrap();
     }
 }

@@ -52,6 +52,8 @@ pub struct State {
     pub sound: Option<String>, pub lamp: Option<String>, pub lamp_flashing: bool,
     pub audio_pause_left_s: Option<u32>,
     #[serde(default)] pub agent: AgentView,
+    /// None when the board has no gauge or it has gone silent.
+    #[serde(default)] pub battery: Option<Battery>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Value {
@@ -82,6 +84,15 @@ pub enum ToHub {
     Tool { name: String, args: String },
     Say { model: String, text: String }, ClearText, Highlight { control: String }, Propose { text: String },
     GetRules, GetTrend { name: String, seconds: u32 }, Shot,
+}
+
+/// Written by the board's own battery program, at least once a minute; hubd ignores an older file.
+pub const BATTERY: &str = "/run/imxcraft/battery.json";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Battery {
+    pub percent: u8, pub charging: bool,
+    /// The gauge's own estimate at the present load; none while charging or when it is not known.
+    #[serde(default)] pub minutes_left: Option<u32>,
 }
 
 pub const SOURCE_PROTOCOL: u32 = 1;
