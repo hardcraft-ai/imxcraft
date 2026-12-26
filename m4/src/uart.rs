@@ -13,6 +13,7 @@ pub struct Port {
     pub irq: u32,
 }
 pub const UART5: Port = Port { base: 0x30A7_0000, clock_root: CCM + 0xB180, clock_gate: CCM + 0x4980, irq: 30 };
+pub const UART6: Port = Port { base: 0x30A8_0000, clock_root: CCM + 0xB200, clock_gate: CCM + 0x4990, irq: 16 };
 
 pub struct Uart(Port);
 
