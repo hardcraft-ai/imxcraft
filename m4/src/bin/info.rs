@@ -62,6 +62,6 @@ fn m4_main() -> ! {
                 line.len = 0;
             }
         }
-        sleep();
+        sleep(&[]);
     }
 }

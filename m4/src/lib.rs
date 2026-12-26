@@ -3,6 +3,8 @@
 //! Linux loads the program with `remoteproc` and shows a channel named `rpmsg-tty` as `/dev/ttyRPMSG0`.
 #![no_std]
 
+pub mod uart;
+
 use core::arch::asm;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -130,16 +132,14 @@ pub fn millis() -> u32 {
     MILLIS.load(Relaxed)
 }
 
-/// Lets an interrupt end [`sleep`]. Its handler only switches it off again, so the main loop does the work and never misses one.
-pub fn wake_on(irq: u32) {
-    write(0xE000_E100 + 4 * (irq / 32), 1 << (irq % 32));
-}
-
-/// Stops the core until something happens: a message, an interrupt given to [`wake_on`] or the next tick.
-pub fn sleep() {
+/// Stops the core until something happens: a message, one of the interrupts `also`, or the next tick. The handler only
+/// switches the interrupt off again, so the main loop does the work: look at every source after each sleep.
+pub fn sleep(also: &[u32]) {
     // Masked: an interrupt that comes just before `wfi` still ends it
     unsafe { asm!("cpsid i") };
-    wake_on(MU_IRQ);
+    for irq in also.iter().chain(&[MU_IRQ]) {
+        write(0xE000_E100 + 4 * (irq / 32), 1 << (irq % 32));
+    }
     unsafe { asm!("dsb", "wfi", "cpsie i", "isb") };
 }
 
@@ -152,8 +152,18 @@ pub struct Channel {
 impl Channel {
     /// Waits for Linux and announces the channel; `name` chooses the driver there.
     pub fn open(name: &str) -> Channel {
-        while unsafe { read_volatile(addr_of!(TABLE.status)) } & 4 == 0 {
-            sleep();
+        loop {
+            if let Some(c) = Channel::try_open(name) {
+                return c;
+            }
+            sleep(&[]);
+        }
+    }
+
+    /// The same for a program that has other work meanwhile: `None` until Linux is ready.
+    pub fn try_open(name: &str) -> Option<Channel> {
+        if unsafe { read_volatile(addr_of!(TABLE.status)) } & 4 == 0 {
+            return None;
         }
         write(MU_CR, (read(MU_CR) & !0xfff8_0000) | FULL0);
         let mut c = Channel { seen: [0; 2], linux: 0 };
@@ -162,10 +172,7 @@ impl Channel {
             *h = b;
         }
         hello[32..36].copy_from_slice(&OUR_ADDRESS.to_le_bytes());
-        while !c.send_to(NAME_SERVICE, &hello) {
-            sleep();
-        }
-        c
+        c.send_to(NAME_SERVICE, &hello).then_some(c)
     }
 
     /// The next buffer Linux has offered on a ring: its number and address.
@@ -189,8 +196,10 @@ impl Channel {
         self.seen[q] = self.seen[q].wrapping_add(1);
         write16(used + 2, self.seen[q]);
         barrier();
-        while read(MU_SR) & EMPTY0 == 0 {} // Linux empties the box in its interrupt
-        write(MU, (q as u32) << 16);
+        // A full box: Linux has yet to look, and will then see this message too. Never wait for a Linux that may have stopped
+        if read(MU_SR) & EMPTY0 != 0 {
+            write(MU, (q as u32) << 16);
+        }
     }
 
     fn send_to(&mut self, to: u32, data: &[u8]) -> bool {
