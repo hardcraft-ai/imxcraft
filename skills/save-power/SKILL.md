@@ -1,6 +1,6 @@
 ---
 name: save-power
-description: Turn on clock scaling and suspend-to-RAM on an i.MX board running Debian, test them step by step without losing the board, and say honestly what is saved. Use when the user asks about battery life, power, clock speed, sleep, standby, waking by touch or timer, or when a board runs at a fixed clock.
+description: Turn on clock scaling and suspend-to-RAM on an i.MX board running Debian, test them step by step without losing the board, and say honestly what is saved. Use when the user asks about battery life, power, clock speed, sleep, standby, waking by touch or timer, a Cortex-M4 that works while Linux sleeps, or when a board runs at a fixed clock.
 ---
 
 # Save power
@@ -11,7 +11,7 @@ Start with the display: on a small instrument it can take more than everything e
 |---|---|---|
 | Dimming and turning off the display | a backlight in `/sys/class/backlight` | most of all; see below |
 | Clock and voltage scaling | the core supply in the device tree | some core power, at any load |
-| Suspend to RAM | firmware with PSCI `SYSTEM_SUSPEND`, a wake source | nearly everything, but nothing runs |
+| Suspend to RAM | firmware with PSCI `SYSTEM_SUSPEND`, a wake source | nearly everything; only a Cortex-M4 can go on |
 | Deep idle between tasks | kernel with `CONFIG_CPU_IDLE`; Debian's armhf kernel has it **off** | core leakage; needs an own kernel |
 
 ## Display
@@ -50,6 +50,21 @@ Drawing the picture cost 7 mW, the second core nothing measurable. Measure your 
 7. Afterwards check screen, touch, sound, network and the alarm log.
 
 **A monitor that raises alarms must not suspend while it monitors.** Dim the display instead, and let suspend be a state that a person chooses.
+
+## Work while Linux sleeps: the Cortex-M4 of the i.MX 7
+
+The small core can keep a serial link or a timer going while the big ones and the memory are down. The library in `m4/` does the hard parts:
+
+1. Call `power::outlive_linux()` first in `m4_main`, before any port is opened. It gives the core its own clock domain, marks its clocks as needed there and
+   takes the core into the chip's decision to sleep. The order matters: the clock controller silently ignores a core that writes for another domain.
+2. Give each UART, GPT, PWM, SAI, WDOG, SIM and ENET that the M4 uses to it alone: `uart` does so, others through `power::claim`. **A shared one stops when either core
+   sleeps.** The sign: registers answer, but bytes stay in the queue.
+3. Keep program and data in the core's own memory. A touch of the external memory during sleep stops the core until Linux wakes; `Channel` stays away by itself,
+   `power::linux_asleep()` tells.
+4. Keep what comes during sleep and hand it over afterwards. `Channel::send` returns false while Linux sleeps.
+5. Prove it: load `info`, write `quiet` to `/dev/ttyRPMSG0`, sleep 12 s with `rtcwake -m mem -s 12`. About 1800 rounds = no tick was missed.
+
+Measured on an i.MX7Dual: in 18.0 s, of which Linux was awake 6.1 s, the M4 counted 1801 ticks of 10 ms and answered a 1 Mbaud serial link throughout.
 
 ## Battery on the screen
 
