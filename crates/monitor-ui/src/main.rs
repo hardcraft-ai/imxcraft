@@ -68,7 +68,15 @@ fn main() {
         render(&s, fi).save_ppm(&args[i + 2]).expect("picture");
         return;
     }
-    let mut screen = Screen::open(&opt("--fb").unwrap_or("/dev/fb0".into())).expect("display");
+    let fb = opt("--fb").unwrap_or("/dev/fb0".into());
+    // the display driver may load after us: wait for it, but let any other fault, or a display that never comes, be seen
+    let started = std::time::Instant::now();
+    let mut screen = loop {
+        match Screen::open(&fb) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && started.elapsed().as_secs() < 60 => std::thread::sleep(std::time::Duration::from_millis(100)),
+            r => break r.expect("display"),
+        }
+    };
     let mut touch = TouchPanel::find();
     let ui = Monitor::new().unwrap();
     ui.global::<Tr>().set_fi(fi);
