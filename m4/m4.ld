@@ -15,5 +15,6 @@ SECTIONS
   .resource_table : { KEEP(*(.resource_table)) } > DATA :data
   .data : { *(.data*) } > DATA :data
   .bss (NOLOAD) : { bss_start = .; *(.bss* COMMON) . = ALIGN(4); bss_end = .; } > DATA
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) }
   stack_top = ORIGIN(DATA) + LENGTH(DATA);
 }

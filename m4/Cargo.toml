@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Its own workspace: another processor, another target. Build here with `cargo build --release`.
+[workspace]
+
+[package]
+name = "imx7-m4"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Cortex-M4 side of an i.MX 7: start-up and a message channel to Linux (rpmsg), without a vendor library"
+
+[lib]
+test = false
+
+[[bin]]
+name = "info"
+test = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
