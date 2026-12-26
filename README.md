@@ -19,6 +19,7 @@ i.MX is a trademark of NXP. This project is independent of NXP and not endorsed 
 | [`image/`](image/README.md) | builds a Debian image for a board from a small board directory, without root, and tries it in QEMU |
 | `crates/panel` | display, touch and live traces without a GPU, on Slint's software renderer |
 | `crates/` (others), `deploy/` | the demo monitor: alarm engine, simulator, screen, MCP server for AI agents |
+| [`sensors/pico-w`](sensors/pico-w/) | a wireless sensor in Rust, paired by showing its QR label to the hub's camera |
 | [`skills/`](skills/) | instructions with which an AI agent builds images, saves power, designs and checks screens |
 | [`docs/requirements.fi.md`](docs/requirements.fi.md) | background study for the monitor, in Finnish |
 

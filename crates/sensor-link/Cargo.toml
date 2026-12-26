@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "sensor-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pairs a Bluetooth sensor by the QR code on its label and hands its measurements to hubd"
+
+[dependencies]
+hub-ipc = { path = "../hub-ipc" }
+sensor-proto = { path = "../sensor-proto" }
+libc = "0.2"
+zbus = { version = "5", features = ["blocking-api"] }
+rqrr = { version = "0.10", default-features = false }

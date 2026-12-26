@@ -17,6 +17,8 @@ impl Rest {
         self.used = mono;
         !self.eaten
     }
+    /// Something for the person to look at has opened by itself, for example with the board's own button.
+    pub fn wake(&mut self, mono: u64) { self.used = mono; }
     /// `ok` = the hub is heard. Call once per frame.
     pub fn light(&mut self, s: &State, ok: bool, mono: u64) -> Light {
         if s.agent.text != self.text { self.text = s.agent.text.clone(); if self.text.is_some() { self.used = mono; } }

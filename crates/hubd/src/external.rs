@@ -4,9 +4,12 @@ use hub_ipc::{FromHub, FromSource, Peer, SOURCE_PROTOCOL};
 use std::os::unix::net::UnixListener;
 use vitals_core::*;
 
-pub struct External { listener: UnixListener, peer: Option<Peer>, greeted: bool, version: String, link: bool, last: [Option<(u32, Ms)>; 3] }
+pub struct External { listener: UnixListener, peer: Option<Peer>, greeted: bool, version: String, link: bool, last: [Option<(u32, Ms)>; 4] }
 impl External {
-    pub fn new(listener: UnixListener) -> Self { External { listener, peer: None, greeted: false, version: "no adapter".into(), link: true, last: [None; 3] } }
+    pub fn new(listener: UnixListener) -> Self { External { listener, peer: None, greeted: false, version: "no adapter".into(), link: true, last: [None; 4] } }
+    /// An adapter has said hello and is still there.
+    pub fn ready(&self) -> bool { self.greeted }
+    pub fn close(&mut self) { self.peer = None; self.greeted = false; self.link = true; }
 }
 impl Adapter for External {
     fn source(&self) -> Source { Source::Live }
@@ -14,7 +17,7 @@ impl Adapter for External {
     fn poll(&mut self, now: Ms) -> Vec<Input> {
         let mut out = vec![];
         // a new adapter replaces the old one
-        while let Ok((s, _)) = self.listener.accept() { self.peer = Peer::new(s).ok(); self.greeted = false; self.last = [None; 3]; }
+        while let Ok((s, _)) = self.listener.accept() { self.peer = Peer::new(s).ok(); self.greeted = false; self.last = [None; 4]; }
         let mut link = self.link;
         if let Some(p) = &mut self.peer {
             for m in p.receive::<FromSource>() {
@@ -29,12 +32,12 @@ impl Adapter for External {
                         out.push(Input::Metric(Metric { param, value: value.unwrap_or(f32::NAN), validity, at: now.saturating_sub(age_ms), source: Source::Live }));
                     }
                     FromSource::Wave { kind, age_ms, period_us, seq, samples } => {
-                        let Some(k) = ["ecg", "ppg", "resp"].iter().position(|n| *n == kind) else { continue };
+                        let Some(k) = ["ecg", "ppg", "resp", "light"].iter().position(|n| *n == kind) else { continue };
                         // consecutive packets are joined by sample count, which removes the jitter of their arrival
                         let arrived = now.saturating_sub(age_ms);
                         let start = match self.last[k] { Some((s, end)) if seq == s.wrapping_add(1) && end.abs_diff(arrived) < 200 => end, _ => arrived };
                         self.last[k] = Some((seq, start + samples.len() as u64 * period_us as u64 / 1_000));
-                        out.push(Input::Wave(WaveChunk { kind: [WaveKind::Ecg, WaveKind::Ppg, WaveKind::Resp][k], start, period_us, seq, samples: samples.iter().map(|v| *v as f32 / 1_000.0).collect() }));
+                        out.push(Input::Wave(WaveChunk { kind: [WaveKind::Ecg, WaveKind::Ppg, WaveKind::Resp, WaveKind::Light][k], start, period_us, seq, samples: samples.iter().map(|v| *v as f32 / 1_000.0).collect() }));
                     }
                 }
             }

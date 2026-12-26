@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! hubd [--source sim|external] [--volume 0..1] [--log FILE]
+//! hubd [--source sim|external|auto] [--volume 0..1] [--log FILE]
+//! `auto`: the simulator until a sensor adapter comes, then the adapter until the person at the device goes back.
 //! Owns values, limits, alarms and sound. Screens and agents only see its state.
 mod desk;
 mod external;
@@ -26,12 +27,24 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 fn prio(p: Priority) -> String { match p { Priority::High => "high", Priority::Medium => "medium", Priority::Low => "low" }.into() }
 
 /// The simulator is known by type: only it has scenarios, so nothing can start one on live data (AI-04).
-enum Feed { Sim(Sim), External(external::External) }
+enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool } }
 impl Feed {
-    fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) => s, Feed::External(x) => x } }
-    fn scenario(&self) -> Option<String> { if let Feed::Sim(s) = self { Some(s.scenario().id().into()) } else { None } }
+    fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } => s, Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x } }
+    fn scenario(&self) -> Option<String> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s.scenario().id().into()) } else { None } }
+    /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
+    fn arrived(&mut self, now: u64) -> bool {
+        let Feed::Auto { adapter, live: live @ false, .. } = self else { return false };
+        adapter.poll(now); // says hello first; measurements that came with it are measured again in a moment
+        *live = adapter.ready();
+        *live
+    }
+    fn simulator(&mut self) -> bool {
+        let Feed::Auto { sim, adapter, live: live @ true } = self else { return false };
+        adapter.close(); *sim = Sim::new(1); *live = false;
+        true
+    }
     fn start(&mut self, id: &str, now: u64) -> Result<(), String> {
-        let Feed::Sim(s) = self else { return Err("NotASimulator".into()) };
+        let (Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. }) = self else { return Err("NotASimulator".into()) };
         s.start(Scenario::from_id(id).ok_or("NoSuchScenario")?, now); Ok(())
     }
 }
@@ -53,7 +66,7 @@ fn notice(path: &str) -> Option<String> {
 }
 
 /// One value a second and parameter for an hour; `None` where nothing usable was measured.
-struct History { rows: VecDeque<[Option<f32>; 4]> }
+struct History { rows: VecDeque<[Option<f32>; 5]> }
 impl History {
     fn trend(&self, p: Param, seconds: u32) -> (u32, Vec<Bucket>) {
         let n = (seconds as usize).clamp(10, 3_600).min(self.rows.len().max(1));
@@ -110,7 +123,7 @@ fn main() {
     let mut log = std::fs::File::options().create(true).append(true).open(opt("--log").unwrap_or("/var/log/imxcraft-alarms.log".into())).ok();
     let mut speaker = sound::Speaker::new(opt("--volume").and_then(|v| v.parse().ok()).unwrap_or(0.25));
     let epoch = mono();
-    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660))), Some(o) => panic!("--source {o}") };
+    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660))), Some("auto") => Feed::Auto { sim: Sim::new(1), adapter: external::External::new(listen("source.sock", 0o660)), live: false }, Some(o) => panic!("--source {o}") };
     let mut engine = Engine::new(demo_rules(), Ageing::default());
     let mut desk = desk::Desk::new();
     let mut history = History { rows: VecDeque::new() };
@@ -125,10 +138,11 @@ fn main() {
         let mut note = |now: u64, what: String| { let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(); if let Some(f) = &mut log { let _ = writeln!(f, "{wall} {now} {what}"); } };
         while let Ok((s, _)) = ui_l.accept() { uis.extend(Peer::new(s)); changed = true; }
         while let Ok((s, _)) = ag_l.accept() { if agents.len() < 4 { agents.extend(Peer::new(s)); changed = true; } }
+        let mut other = feed.arrived(now);
         for i in feed.a().poll(now) {
             engine.input(&i);
             if let Input::Wave(w) = i {
-                let m = FromHub::Wave { kind: match w.kind { WaveKind::Ecg => "ecg", WaveKind::Ppg => "ppg", WaveKind::Resp => "resp" }.into(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
+                let m = FromHub::Wave { kind: match w.kind { WaveKind::Ecg => "ecg", WaveKind::Ppg => "ppg", WaveKind::Resp => "resp", WaveKind::Light => "light" }.into(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
                 uis.iter_mut().for_each(|p| p.send(&m));
             }
         }
@@ -143,6 +157,7 @@ fn main() {
                 ToHub::PauseAudio => engine.pause_audio(who, now).map_err(|e| format!("{e:?}")),
                 ToHub::ResumeAudio => { engine.resume_audio(now); Ok(()) }
                 ToHub::Scenario { id } => feed.start(&id, now),
+                ToHub::UseSimulator => if feed.simulator() { other = true; Ok(()) } else { Err("NoSensorInUse".into()) },
                 ToHub::AgentEnabled { on } => { desk.enable(on); note(now, format!("AgentEnabled {on}")); Ok(()) }
                 ToHub::DismissText => { desk.clear(); Ok(()) }
                 ToHub::Decide { id, accept } => { let how = if accept { "accepted" } else { "rejected" }; let t = desk.decide(id, how); note(now, format!("Proposal {id} {how} by device user {t:?}")); Ok(()) }
@@ -151,6 +166,7 @@ fn main() {
             changed = true;
             if let Err(why) = r { p.send(&FromHub::Refused { why }); }
         } }
+        if other { engine = Engine::new(demo_rules(), Ageing::default()); history.rows.clear(); changed = true; note(now, format!("Source is now {:?}, {}", feed.a().source(), feed.a().version())); }
         // agents: everything that is not listed here is refused (AI-05)
         let mut shot = false;
         for p in &mut agents {

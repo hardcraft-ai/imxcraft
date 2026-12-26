@@ -59,6 +59,10 @@ export component Monitor inherits Window {
     in property <int> pause-left;
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
     in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text; in property <string> notice;
+    // light takes the large tile as long as there is no heart rate
+    in property <bool> light; in property <string> light-unit; in property <string> trace: "ecg";
+    in property <bool> pairing; in property <string> pair-phase; in property <image> pair-picture; in property <bool> pair-seen;
+    callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
 
     Rectangle { y: 0; height: 72px; background: #3b3f5c;
@@ -103,10 +107,12 @@ export component Monitor inherits Window {
     }
     if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
 
-    Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: Tr.fi ? "Syke" : "HR"; unit: "/min"; tint: #6fe08a; }
+    Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
     Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: "%"; tint: #9dbbff; }
     Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
-    Small { x: 10px; y: 489px; text: Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
+    Small { x: 10px; y: 489px; text: root.trace == "ppg" ? "Pleth" : root.trace == "light" ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
+    Small { x: 130px; y: 489px; width: 180px; horizontal-alignment: center; text: Tr.fi ? "+ Anturi" : "+ Sensor"; color: Ink.text; }
+    TouchArea { x: 0; y: 488px; width: 480px; height: 160px; clicked => { root.pair(true); } }
     Small { x: 330px; y: 489px; text: Tr.fi ? "12,5 mm/s" : "12.5 mm/s"; }
     // y 520–647: trace, drawn outside Slint
 
@@ -124,6 +130,24 @@ export component Monitor inherits Window {
         for yes in [true, false]: Rectangle { x: yes ? 10px : 251px; y: 62px; width: 211px; height: 94px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: t.pressed ? #6b5d4d : #33291f;
             Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Tallenna" : "Store") : (Tr.fi ? "Hylkää" : "Reject"); font-size: 33px; font-weight: 700; color: Ink.text; }
             t := TouchArea { clicked => { root.decide(yes); } } }
+    }
+
+    // Pairing: the camera's picture over the measurements, never over the alarm area or the buttons. Touching it closes it.
+    if root.pairing: Rectangle { x: 4px; y: 228px; width: 472px; height: 420px; background: #33291f; border-color: Ink.text; border-width: 3px; border-radius: 8px; clip: true;
+        if root.pair-seen && (root.pair-phase == "looking" || root.pair-phase == "other_code"): Image { x: 0; y: 0; width: 472px; height: 420px; source: root.pair-picture; }
+        TouchArea { clicked => { root.pair(false); } }
+        Rectangle { x: 3px; y: 325px; width: 466px; height: 92px; background: #33291f;
+            Text { x: 8px; width: 450px; height: 100%; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; font-size: 26px; font-weight: 700; color: Ink.text;
+                text: root.pair-phase == "looking" ? (Tr.fi ? "Näytä anturin QR-koodi kameralle" : "Show the sensor's QR code to the camera")
+                    : root.pair-phase == "other_code" ? (Tr.fi ? "Tämä ei ole anturin koodi" : "This is not a sensor's code")
+                    : root.pair-phase == "connecting" ? (Tr.fi ? "Koodi luettu, yhdistetään…" : "Code read, connecting…")
+                    : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
+                    : root.pair-phase == "refused" ? (Tr.fi ? "Anturi ei hyväksynyt koodia" : "The sensor did not accept the code")
+                    : root.pair-phase == "not_found" ? (Tr.fi ? "Anturi ei vastaa. Onko siinä virta?" : "The sensor does not answer. Is it on?")
+                    : root.pair-phase == "no_camera" ? (Tr.fi ? "Kamera ei vastaa" : "The camera does not answer") : ""; } }
+        if root.source == "live": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
+            Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Irrota anturi" : "Let sensor go"; font-size: 26px; font-weight: 700; color: Ink.text; }
+            off := TouchArea { clicked => { root.unpair(); } } }
     }
 
     Button { x: 10px; y: 651px; width: 205px; height: 145px; on: root.alarm && root.phase != "acknowledged" && root.hub-ok;

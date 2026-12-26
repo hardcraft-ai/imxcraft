@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Wireless sensor on a Raspberry Pi Pico W
+
+Measures, and gives its values over Bluetooth LE to the one hub that was shown its label. Rust throughout; the protocol is
+the crate [`sensor-proto`](../../crates/sensor-proto/src/lib.rs), the same code on both ends. For demonstrations, **not a
+medical device**.
+
+Now: a Grove light sensor (Si1151). Its illuminance (an estimate) and a trace of 50 samples a second.
+
+| Si1151 (Grove cable) | Pico W |
+|---|---|
+| SDA, white | GP4, pin 6 |
+| SCL, yellow | GP5, pin 7 |
+| VCC, red | 3V3, pin 36 |
+| GND, black | GND, pin 38 |
+
+## Build and give the sensor its label
+
+Hold BOOTSEL while plugging the board in, then:
+
+```sh
+python3 provision.py ../../../sensor-1.txt    # once: a new address and key into the flash; the file is the label's text
+cargo run --release                           # build, write, start
+```
+
+Print the file's text as a QR code and put it on the sensor. **The text is the sensor's secret**: whoever has it can read the
+sensor. Keep it out of git and off public pictures. Writing the program again keeps the address and key; `provision.py` again
+makes the old label useless.
+
+The LED tells the state (short flash: waiting, on: paired, fast: no label), and the USB serial port prints a line a second.
+`bootsel` on that port goes back to BOOTSEL.
+
+## Pairing
+
+1. The person opens **+ Sensor** on the hub's screen, or presses the board's button, and shows the label to the camera.
+2. The hub connects to the address on the label. Bluetooth encrypts the link (LE Secure Connections, no bond kept).
+3. The hub proves that it has the label's key, without sending it. The sensor gives nothing before that.
+4. Every packet carries a check made with the session's key, and a number. A false, changed or repeated packet is dropped.
+
+The hub keeps the key in memory only: after a restart of the hub the label is shown again. A link that breaks is made again by
+itself. Known limits: the key lies readable in the Pico's flash, and an attacker who relays the whole conversation from the
+sensor to the hub sees the values.

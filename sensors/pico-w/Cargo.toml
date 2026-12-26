@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Its own workspace: another processor. Build here with `cargo build --release`.
+[workspace]
+
+[package]
+name = "pico-w-sensor"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+sensor-proto = { path = "../../crates/sensor-proto" }
+embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-section-impl"] }
+embassy-usb = { version = "0.6", default-features = false }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "0.5"
+# the version trouble-host takes its mutex from
+embassy-sync = "0.7"
+embassy-futures = "0.1"
+cyw43 = { version = "0.7", features = ["bluetooth"] }
+trouble-host = { version = "0.6", default-features = false, features = ["peripheral", "gatt", "derive", "security", "default-packet-pool"] }
+bt-hci = "0.8"
+heapless = "0.9"
+static_cell = "2.1"
+portable-atomic = { version = "1", features = ["critical-section"] }
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+
+[build-dependencies]
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = 2

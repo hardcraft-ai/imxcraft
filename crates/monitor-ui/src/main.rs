@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! monitor-ui [--lang fi|en] [--fb /dev/fb0] [--dim-after 60] [--off-after 300] – seconds without a touch, 0 = never
 //! monitor-ui --render STATE.json OUT.ppm [--lang fi|en] – one picture without a display or a hub
-use hub_ipc::{FromHub, Peer, State, ToHub};
+use hub_ipc::{FromHub, PairPhase, PairRequest, PairState, Peer, State, ToHub};
 mod light;
 use light::{Light, Rest};
 use panel::{Backlight, Screen, Sweep, TouchPanel, Xrgb, local_time, monotonic_ms};
@@ -19,6 +19,25 @@ fn reading(s: &State, name: &str, fi: bool) -> Reading {
     let value = match (v.status.as_str(), v.value) { ("not_measured", _) => "---".into(), (_, Some(x)) => format!("{x:.0}"), _ => "-?-".into() };
     let age = match (v.status.as_str(), v.age_ms) { ("stale", Some(a)) => format!("{} s", a / 1_000), ("sensor_off", _) => if fi { "irti" } else { "off" }.into(), _ => String::new() };
     Reading { value: value.into(), status: v.status.as_str().into(), age: age.into(), limits: if v.high.is_none() { format!("{}–", limit(v.low)) } else { format!("{}–{}", limit(v.low), limit(v.high)) }.into() }
+}
+/// Light as a large number: `(value, unit)`, at most three digits.
+fn light_text(lux: f32, fi: bool) -> (String, &'static str) {
+    let (v, unit) = if lux < 999.5 { (lux, "lx") } else { (lux / 1_000.0, "klx") };
+    let t = if v < 9.95 { format!("{v:.1}") } else { format!("{v:.0}") };
+    (if fi { t.replace('.', ",") } else { t }, unit)
+}
+/// Puts the pairing view on the screen; the camera's picture comes as a file.
+fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
+    ui.set_pairing(p.open);
+    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera" }.into());
+    if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
+    if p.frame == *shown { return; }
+    *shown = p.frame;
+    let (w, h) = (hub_ipc::PREVIEW_W, hub_ipc::PREVIEW_H);
+    if let Ok(b) = std::fs::read(hub_ipc::PREVIEW) && b.len() == w * h * 3 {
+        ui.set_pair_picture(slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&b, w as u32, h as u32)));
+        ui.set_pair_seen(true);
+    }
 }
 fn scenario_name(id: &str, fi: bool) -> &str {
     if !fi { return id; }
@@ -47,7 +66,17 @@ fn render(s: &State, fi: bool) -> Screen {
 
 /// Puts one state of the hub on the screen. Nothing here decides about alarms.
 fn show(ui: &Monitor, last: &State, mono: u64, fi: bool) {
-    ui.set_hr(reading(last, "HR", fi)); ui.set_spo2(reading(last, "SpO2", fi)); ui.set_resp(reading(last, "RESP", fi));
+    let is = |n: &str| last.values.iter().any(|v| v.name == n && v.status != "not_measured");
+    let light = is("LUX") && !is("HR");
+    ui.set_light(light);
+    if light {
+        let v = last.values.iter().find(|v| v.name == "LUX").and_then(|v| v.value);
+        let (t, unit) = light_text(v.unwrap_or(0.0), fi);
+        let r = reading(last, "LUX", fi);
+        ui.set_light_unit(unit.into());
+        ui.set_hr(Reading { value: if v.is_some() { t.into() } else { r.value }, limits: "".into(), ..r });
+    } else { ui.set_hr(reading(last, "HR", fi)); }
+    ui.set_spo2(reading(last, "SpO2", fi)); ui.set_resp(reading(last, "RESP", fi));
     ui.set_scenario(scenario_name(last.scenario.as_deref().unwrap_or(""), fi).into());
     if !last.source.is_empty() { ui.set_source(last.source.as_str().into()); }
     let (hour, minute) = local_time();
@@ -116,11 +145,18 @@ fn main() {
     let waiting = Rc::new(RefCell::new(0));
     let (a, n) = (asked.clone(), waiting.clone()); ui.on_decide(move |accept| a.borrow_mut().push(ToHub::Decide { id: *n.borrow(), accept }));
 
+    let pairs = Rc::new(RefCell::new(Vec::<PairRequest>::new()));
+    let a = pairs.clone(); ui.on_pair(move |on| a.borrow_mut().push(if on { PairRequest::Open } else { PairRequest::Close }));
+    let (a, h) = (pairs.clone(), asked.clone()); ui.on_unpair(move || { a.borrow_mut().extend([PairRequest::Forget, PairRequest::Close]); h.borrow_mut().push(ToHub::UseSimulator); });
+    let (mut door, mut pair, mut picture): (Option<Peer>, PairState, u32) = (None, PairState::default(), 0);
+    let (mut showing, mut came) = (String::new(), 0);
+
     let mut trace = Sweep::new(0, 520, 480, 127, Xrgb(0x6fe08a), Xrgb(0x1f1812), 124.0);
     let mut queue: VecDeque<(u64, f32)> = VecDeque::new();
     let (mut hub, mut tried, mut alive): (Option<Peer>, u64, u64) = (None, 0, 0);
     let (mut last, mut heard, mut pen_us): (State, u64, u64) = (State { agent: hub_ipc::AgentView { enabled: true, ..Default::default() }, ..Default::default() }, 0, 0);
     let (mut shot, mut covered, mut looked) = (false, false, 0);
+    let mut knocked = 0;
     loop {
         // in the dark nothing is drawn; alarms and touches are still looked at 20 times a second
         if lit == Light::Off { std::thread::sleep(std::time::Duration::from_millis(50)); } else { screen.wait_vsync(); }
@@ -129,12 +165,27 @@ fn main() {
         if (touch.is_none() || lamp.is_none()) && mono - looked > 500 { looked = mono; if touch.is_none() { touch = TouchPanel::find(); } if lamp.is_none() { lamp = Backlight::find(); } }
         if let Some(t) = &mut touch { for e in t.poll() { if rest.touch(e, mono) { screen.dispatch(e); } } }
         if hub.is_none() && mono - tried > 500 { tried = mono; hub = Peer::connect("ui.sock").ok(); queue.clear(); }
+        if door.is_none() && mono - knocked > 1_000 { knocked = mono; door = Peer::connect(hub_ipc::PAIR).ok(); }
+        if let Some(d) = &mut door {
+            for m in pairs.borrow_mut().drain(..) { d.send(&m); }
+            for s in d.receive::<PairState>() { pair = s; }
+            if pair.open { rest.wake(mono); }
+            if !d.open { door = None; pair = PairState::default(); }
+        }
+        pairs.borrow_mut().clear();
         if let Some(h) = &mut hub {
             for m in asked.borrow_mut().drain(..) { h.send(&m); }
             if mono - alive > 500 { alive = mono; h.send(&ToHub::Alive); }
             for m in h.receive::<FromHub>() { match m {
                 FromHub::State(s) => { heard = mono; last = s; }
-                FromHub::Wave { kind, start_ms, period_us, samples, .. } if kind == "ecg" => queue.extend(samples.iter().enumerate().map(|(i, v)| (start_ms * 1_000 + i as u64 * period_us as u64, *v as f32 / 1_000.0))),
+                FromHub::Wave { kind, start_ms, period_us, samples, .. } => {
+                    // one trace on the screen: the best kind that keeps coming
+                    let rank = |k: &str| ["ecg", "ppg", "light"].iter().position(|n| *n == k);
+                    let Some(r) = rank(&kind) else { continue };
+                    if kind != showing { if mono - came < 2_000 && rank(&showing).is_some_and(|s| s < r) { continue; } queue.clear(); trace.restart(); ui.set_trace(kind.as_str().into()); showing = kind; }
+                    came = mono;
+                    queue.extend(samples.iter().enumerate().map(|(i, v)| (start_ms * 1_000 + i as u64 * period_us as u64, *v as f32 / 1_000.0)));
+                }
                 FromHub::TakeShot => shot = true,
                 _ => {}
             } }
@@ -148,6 +199,7 @@ fn main() {
 
         ui.set_hub_ok(ok || (heard == 0 && mono - tried < 400));
         show(&ui, &last, mono, fi);
+        show_pairing(&ui, &pair, &mut picture);
         // without a lamp to put out, the picture goes on
         let want = if lamp.is_some() { rest.light(&last, ok, mono) } else { Light::Full };
         if want == Light::Off && !shot { if want != lit { lit = want; if let Some(l) = &lamp { l.off(); } screen.power(false); trace.wipe(&mut screen); } queue.clear(); pen_us = 0; continue; }
@@ -157,7 +209,7 @@ fn main() {
         if want != lit { if lit == Light::Off { screen.renew_all(); screen.power(true); } lit = want; if let Some(l) = &lamp { match want { Light::Full => l.full(), Light::Dim => l.dim(), Light::Off => l.off() } } }
 
         // the agent's panel lies over the trace; the trace goes on behind it and returns with an empty sheet
-        let cover = last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some();
+        let cover = last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || pair.open;
         if cover != covered { covered = cover; trace.restart(); }
         if ok {
             let until = (last.now_ms + mono.saturating_sub(last.mono_ms)).saturating_sub(DELAY_MS) * 1_000;
@@ -176,6 +228,21 @@ mod tests {
     fn state(alert: Option<(&str, &str)>, agent: AgentView) -> State {
         State { source: "sim".into(), scenario: Some("stable".into()), link: true, values: vec![value("HR", Some(188.0), "valid"), value("SpO2", None, "sensor_off"), value("RESP", Some(16.0), "questionable")],
             alerts: alert.map(|(p, f)| Alert { id: 2, priority: p.into(), technical: false, phase: f.into(), since_ms: 0 }).into_iter().collect(), agent, ..Default::default() }
+    }
+    #[test] fn light_fits_the_tile() {
+        assert_eq!([0.0, 9.96, 364.2, 999.6, 12_345.0].map(|l| light_text(l, true)), [("0,0".into(), "lx"), ("10".into(), "lx"), ("364".into(), "lx"), ("1,0".into(), "klx"), ("12".into(), "klx")]);
+    }
+    #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
+        for (p, colour) in ALARM {
+            let s = State { source: "live".into(), ..state(Some((p, "active")), AgentView::default()) };
+            let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, ..Default::default() }, &mut 0); screen.draw_ui(); screen };
+            let plain = draw(PairPhase::Closed);
+            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera] {
+                let q = draw(phase);
+                assert!(q.ram[..227 * 480] == plain.ram[..227 * 480] && q.ram[649 * 480..] == plain.ram[649 * 480..] && q.ram != plain.ram, "{phase:?}");
+                assert_eq!(count(&q, colour, 226..800), 0);
+            }
+        }
     }
     #[test] fn wifi_bars_follow_the_level() {
         let w = |connected, dbm| wifi_view(&hub_ipc::Wifi { connected, dbm }, true);

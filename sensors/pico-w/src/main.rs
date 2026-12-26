@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A wireless sensor on a Raspberry Pi Pico W: measures, and gives its values to the one hub that was shown its label.
+//!
+//! Wiring: a Grove Si1151 light sensor, SDA GP4 (pin 6), SCL GP5 (pin 7), 3V3 (pin 36), GND (pin 38).
+//! LED: short flash every 2 s = waiting for a hub, on = a hub is paired, fast = no label written (provision.py).
+//! USB serial port: a line of state every second; `bootsel` and a line end goes to the boot ROM's drive.
+//! NOT a medical device.
+#![no_std]
+#![no_main]
+mod radio_spi;
+mod si1151;
+
+use core::fmt::Write as _;
+use embassy_executor::Spawner;
+use embassy_futures::{join::join, select::{Either3::{First, Second, Third}, select, select3}};
+use embassy_rp::{bind_interrupts, clocks::RoscRng, dma, gpio::{Level, Output}, i2c, peripherals::{DMA_CH0, PIO0, USB}, pio, rom_data, usb, watchdog::Watchdog};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::Channel};
+use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
+use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
+use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
+use sensor_proto::{Message, Quantity, SAMPLES, Session, Trace, VERSION, Validity};
+use static_cell::StaticCell;
+use trouble_host::prelude::*;
+
+bind_interrupts!(struct Irqs {
+    USBCTRL_IRQ => usb::InterruptHandler<USB>;
+    PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+});
+
+const NAME: &str = "imxCraft sensor";
+const WAVE_US: u32 = 20_000;
+const PACKET: usize = 10; // samples: five packets a second
+const _: () = assert!(PACKET <= SAMPLES);
+
+/// Measured, not yet sent. When the radio falls behind, the newest is dropped and the hub sees a gap.
+static OUT: Channel<M, (Instant, Message), 8> = Channel::new();
+/// 0 no label, 1 waiting, 2 connected, 3 paired
+static STATE: AtomicU8 = AtomicU8::new(0);
+static SENSOR: AtomicBool = AtomicBool::new(false);
+static MILLILUX: AtomicU32 = AtomicU32::new(0);
+static TOOK_US: AtomicU32 = AtomicU32::new(0);
+static SENT: AtomicU32 = AtomicU32::new(0);
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+/// The label's address and key in the last 4 kB of the flash, written by provision.py.
+struct Identity { address: [u8; 6], key: [u8; 16] }
+fn identity() -> Option<Identity> {
+    // SAFETY: flash, mapped for reading; nothing in this program writes it
+    let b: [u8; 32] = unsafe { core::ptr::read_volatile(0x101f_f000 as *const _) };
+    let sum: u16 = b[8..30].iter().map(|v| *v as u16).sum();
+    if &b[..8] != b"IMXCKEY1" || b[30..] != sum.to_le_bytes() { return None; }
+    Some(Identity { address: b[8..14].try_into().unwrap(), key: b[14..30].try_into().unwrap() })
+}
+
+type Radio = cyw43::Runner<'static, cyw43::SpiBus<Output<'static>, radio_spi::RadioSpi<'static, PIO0, 0>>>;
+#[embassy_executor::task]
+async fn radio_task(runner: Radio) -> ! { runner.run().await }
+
+#[embassy_executor::task]
+async fn led_task(mut control: cyw43::Control<'static>) -> ! {
+    loop {
+        let (on, off) = match STATE.load(Relaxed) { 0 => (100, 100), 3 => (1_000, 0), _ => (60, 1_940) };
+        control.gpio_set(0, true).await;
+        Timer::after_millis(on).await;
+        if off > 0 { control.gpio_set(0, false).await; Timer::after_millis(off).await; }
+    }
+}
+
+/// Follows the lowest and highest of the last few seconds, so that a small change shows on the screen; never below 2 % of the level.
+struct Scale { lo: f32, hi: f32 }
+impl Scale {
+    fn put(&mut self, x: f32) -> u16 {
+        if self.hi == 0.0 { (self.lo, self.hi) = (x, x); }
+        let k = WAVE_US as f32 / 3e6;
+        self.lo = x.min(self.lo + (x - self.lo) * k);
+        self.hi = x.max(self.hi + (x - self.hi) * k);
+        let (middle, span) = ((self.lo + self.hi) / 2.0, (self.hi - self.lo).max(self.hi * 0.02).max(0.01));
+        (500.0 + (x - middle) / span * 900.0).clamp(0.0, 1_000.0) as u16
+    }
+}
+
+#[embassy_executor::task]
+async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, i2c::Blocking>) -> ! {
+    let send = |at, m| { let _ = OUT.try_send((at, m)); };
+    let mut n = 0u32;
+    loop {
+        let mut part = match si1151::Si1151::new(bus).await {
+            Ok(p) => p,
+            Err(b) => {
+                SENSOR.store(false, Relaxed);
+                send(Instant::now(), Message::Value { what: Quantity::Light, validity: Validity::SensorOff, milli: 0 });
+                bus = b;
+                Timer::after_millis(1_000).await;
+                continue;
+            }
+        };
+        SENSOR.store(true, Relaxed);
+        let mut scale = Scale { lo: 0.0, hi: 0.0 };
+        let mut samples = heapless::Vec::new();
+        let (mut first, mut sum, mut count) = (Instant::now(), 0.0, 0);
+        let mut tick = Ticker::every(Duration::from_micros(WAVE_US as u64));
+        let mut faults = 0;
+        while faults < 5 {
+            tick.next().await;
+            let at = Instant::now();
+            // two readings half a period of 100 Hz lamp flicker apart cancel it
+            let (mut lux, mut over) = (0.0, false);
+            for k in 0..2 {
+                Timer::at(at + Duration::from_micros(k * 5_000)).await;
+                match part.read().await { Ok(l) => { lux += l.lux / 2.0; over |= l.over; faults = 0; } Err(_) => { faults += 1; over = true; } }
+            }
+            TOOK_US.store(at.elapsed().as_micros() as u32, Relaxed);
+            n += 1;
+            if over { samples.clear(); } else {
+                if samples.is_empty() { first = at; }
+                let _ = samples.push(scale.put(lux));
+                sum += lux; count += 1;
+                if samples.len() == PACKET { send(first, Message::Wave { what: Trace::Light, period_us: WAVE_US, samples: core::mem::take(&mut samples) }); }
+            }
+            if n % 25 == 0 {
+                let validity = if count > 0 { Validity::Valid } else { Validity::Invalid };
+                let milli = if count > 0 { (sum / count as f32 * 1_000.0) as i32 } else { 0 };
+                MILLILUX.store(milli as u32, Relaxed);
+                send(at, Message::Value { what: Quantity::Light, validity, milli });
+                (sum, count) = (0.0, 0);
+            }
+        }
+        // it stopped answering: tell so and look for it again
+        bus = part.release();
+    }
+}
+
+#[gatt_server]
+struct Server { hub: HubService }
+#[gatt_service(uuid = "5c0a0001-69d2-4f0e-9b57-1f3a8c26d4e1")]
+struct HubService {
+    #[characteristic(uuid = "5c0a0002-69d2-4f0e-9b57-1f3a8c26d4e1", read)]
+    session: [u8; 17],
+    #[characteristic(uuid = "5c0a0003-69d2-4f0e-9b57-1f3a8c26d4e1", write)]
+    proof: heapless::Vec<u8, 32>,
+    #[characteristic(uuid = "5c0a0004-69d2-4f0e-9b57-1f3a8c26d4e1", notify)]
+    data: heapless::Vec<u8, 128>,
+}
+
+#[embassy_executor::task]
+async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
+    let controller: ExternalController<_, 10> = ExternalController::new(bt);
+    let mut resources: HostResources<DefaultPacketPool, 1, 4> = HostResources::new();
+    let mut address = me.address;
+    address.reverse();
+    let stack = trouble_host::new(controller, &mut resources).set_random_address(Address::random(address)).set_random_generator_seed(&mut RoscRng);
+    stack.set_io_capabilities(IoCapabilities::NoInputNoOutput);
+    let Host { mut peripheral, mut runner, .. } = stack.build();
+    let server = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig { name: NAME, appearance: &appearance::UNKNOWN })).unwrap();
+    let mut adv = [0u8; 31];
+    let len = AdStructure::encode_slice(&[AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED), AdStructure::CompleteLocalName(NAME.as_bytes())], &mut adv).unwrap_or(0);
+    let serve = async {
+        loop {
+            STATE.store(1, Relaxed);
+            let Ok(a) = peripheral.advertise(&Default::default(), Advertisement::ConnectableScannableUndirected { adv_data: &adv[..len], scan_data: &[] }).await else { Timer::after_secs(1).await; continue };
+            let Ok(conn) = a.accept().await else { continue };
+            let Ok(conn) = conn.with_attribute_server(&server) else { continue };
+            STATE.store(2, Relaxed);
+            let _ = conn.raw().set_bondable(false); // for this session only
+            let mut number = [0u8; 16];
+            RoscRng.fill_bytes(&mut number);
+            let mut hello = [VERSION; 17];
+            hello[1..].copy_from_slice(&number);
+            let _ = server.set(&server.hub.session, &hello);
+            // a hub that does not prove itself in time does not keep the sensor from another
+            if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
+                STATE.store(3, Relaxed);
+                OUT.clear();
+                select(events(&conn), give(&server, &conn, session)).await;
+            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&conn)).await; } // the refusal goes out first
+            conn.raw().disconnect();
+            let _ = with_timeout(Duration::from_secs(2), events(&conn)).await;
+        }
+    };
+    let run = async { loop { let _ = runner.run().await; Timer::after_secs(1).await; } };
+    join(run, serve).await;
+    unreachable!()
+}
+
+/// Until the hub has written a right proof over an encrypted link. `None`: a wrong one, or the link ended.
+async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, key: &[u8; 16], number: &[u8; 16]) -> Option<Session> {
+    loop {
+        match conn.next().await {
+            GattConnectionEvent::Disconnected { .. } => return None,
+            GattConnectionEvent::Gatt { event } => {
+                let (mut answer, mut early) = (None, false);
+                if let GattEvent::Write(w) = &event && w.handle() == server.hub.proof.handle {
+                    let private = matches!(conn.raw().security_level(), Ok(l) if l != SecurityLevel::NoEncryption);
+                    if private { answer = Some(Session::accept(key, number, w.data())); } else { early = true; }
+                }
+                if early { if let Ok(r) = event.reject(AttErrorCode::INSUFFICIENT_ENCRYPTION) { r.send().await; } continue; }
+                match answer {
+                    Some(None) => { if let Ok(r) = event.reject(AttErrorCode::INSUFFICIENT_AUTHENTICATION) { r.send().await; } return None; }
+                    a => { if let Ok(r) = event.accept() { r.send().await; } if let Some(s) = a { return s; } }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+async fn events(conn: &GattConnection<'_, '_, DefaultPacketPool>) {
+    loop {
+        match conn.next().await {
+            GattConnectionEvent::Disconnected { .. } => return,
+            GattConnectionEvent::Gatt { event } => { if let Ok(r) = event.accept() { r.send().await; } }
+            _ => {}
+        }
+    }
+}
+async fn give(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, mut session: Session) {
+    loop {
+        let (at, m) = OUT.receive().await;
+        let packet = session.seal(&m, at.elapsed().as_millis().min(u16::MAX as u64) as u16);
+        if server.hub.data.notify(conn, &packet).await.is_err() { return; }
+        SENT.fetch_add(1, Relaxed);
+    }
+}
+
+#[embassy_executor::main]
+async fn main(spawner: Spawner) {
+    let p = embassy_rp::init(Default::default());
+    let mut dog = Watchdog::new(p.WATCHDOG);
+    dog.start(Duration::from_secs(8));
+    let me = identity();
+
+    let mut bus = i2c::Config::default();
+    bus.frequency = 400_000;
+    spawner.spawn(measure_task(i2c::I2c::new_blocking(p.I2C0, p.PIN_5, p.PIN_4, bus)).unwrap());
+
+    let fw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0.bin"));
+    let clm = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_clm.bin"));
+    let nvram = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/nvram_rp2040.bin"));
+    let btfw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_btfw.bin"));
+    let mut pio = pio::Pio::new(p.PIO0, Irqs);
+    let spi = radio_spi::RadioSpi::new(&mut pio.common, pio.sm0, 2, pio.irq0, Output::new(p.PIN_25, Level::High), p.PIN_24, p.PIN_29, dma::Channel::new(p.DMA_CH0, Irqs));
+    static RADIO: StaticCell<cyw43::State> = StaticCell::new();
+    let (_net, bt, mut control, runner) = cyw43::new_with_bluetooth(RADIO.init(cyw43::State::new()), Output::new(p.PIN_23, Level::Low), spi, fw, btfw, nvram).await;
+    spawner.spawn(radio_task(runner).unwrap());
+    dog.feed(Duration::from_secs(8));
+    control.init(clm).await;
+    control.set_power_management(cyw43::PowerManagementMode::None).await;
+    spawner.spawn(led_task(control).unwrap());
+    if let Some(me) = me { spawner.spawn(ble_task(bt, me).unwrap()); }
+
+    let mut config = embassy_usb::Config::new(0x2e8a, 0x000a);
+    config.manufacturer = Some("imxCraft");
+    config.product = Some(NAME);
+    let (mut a, mut b, mut c) = ([0u8; 128], [0u8; 16], [0u8; 64]);
+    let mut state = cdc_acm::State::new();
+    let mut builder = embassy_usb::Builder::new(usb::Driver::new(p.USB, Irqs), config, &mut a, &mut b, &mut [], &mut c);
+    let (mut tx, mut rx, line) = CdcAcmClass::new(&mut builder, &mut state, 64).split_with_control();
+    let mut port = builder.build();
+    let talk = async {
+        let mut tick = Ticker::every(Duration::from_secs(1));
+        let mut buf = [0u8; 64];
+        loop {
+            match select3(tick.next(), rx.read_packet(&mut buf), line.control_changed()).await {
+                First(()) => {
+                    dog.feed(Duration::from_secs(8));
+                    let mut s = heapless::String::<160>::new();
+                    let lux = MILLILUX.load(Relaxed);
+                    let _ = write!(s, "{} s, {}, light sensor {}, {}.{:03} lx, reading {} us, sent {}, refused {}\r\n", Instant::now().as_secs(),
+                        ["no label", "waiting for a hub", "connected", "paired"][STATE.load(Relaxed) as usize & 3], if SENSOR.load(Relaxed) { "ok" } else { "missing" },
+                        lux / 1_000, lux % 1_000, TOOK_US.load(Relaxed), SENT.load(Relaxed), REFUSED.load(Relaxed));
+                    if tx.dtr() { let _ = with_timeout(Duration::from_millis(200), async { for p in s.as_bytes().chunks(63) { if tx.write_packet(p).await.is_err() { break; } } }).await; }
+                }
+                Second(Ok(n)) if buf[..n].starts_with(b"bootsel") => rom_data::reset_to_usb_boot(0, 0),
+                Second(Err(_)) => { select(rx.wait_connection(), Timer::after_millis(200)).await; }
+                Third(()) if rx.line_coding().data_rate() == 1_200 => rom_data::reset_to_usb_boot(0, 0),
+                _ => {}
+            }
+        }
+    };
+    join(port.run(), talk).await;
+}
+
+/// A restart; the watchdog does the same for a program that hangs.
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { cortex_m::peripheral::SCB::sys_reset() }

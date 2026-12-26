@@ -1,0 +1,25 @@
+---
+name: add-wireless-sensor
+description: Make or change a wireless Bluetooth sensor for the hub - the Rust program on a Raspberry Pi Pico W, its label with a QR code, pairing through the hub's camera, a new measured quantity from the sensor to the screen, and finding out why pairing or data fails. Use when the user wants another sensor chip on the Pico, a new value or trace from a sensor, a new label, a camera on another board, or when a sensor does not pair or its values stop.
+---
+
+# Add a wireless sensor
+
+Read `sensors/pico-w/README.md` first (wiring, build, label, what pairing protects).
+
+## Another measurement
+1. `crates/sensor-proto`: a number in `Quantity` (and `Trace` for a waveform). Never reuse a number. Run its tests.
+2. `sensors/pico-w`: a driver of its own file like `si1151.rs`, called from `measure_task`. No contact is `SensorOff`, a bad signal `Questionable`; never repeat the last good value.
+3. `crates/sensor-link`: the name in `for_hub`. A vital sign that hubd does not know yet: skill `add-vital-sign`.
+4. Build both ends; the Pico and the hub must be updated together when an existing message changes (then raise `VERSION`).
+
+## A camera on another board
+`/etc/default/sensor-link` has `CAMERA=` a program that writes 640 x 480 UYVY frames to standard output, upright, until it is stopped. A lens that focuses: let the program step it through near distances, about a third of a second at each. `sensor-link --decode FRAME` tries one frame. Without that file the service does not start, and everything else works. A button of the board: one line `{"t":"toggle"}` to `/run/imxcraft/pair.sock`.
+
+## When it fails
+- `journalctl -u sensor-link` on the board, and the Pico's USB serial port, tell each side's story. The camera's picture on the screen shows whether the code is sharp and whole.
+- "The sensor does not answer": is it on, near, and not paired to another hub? One hub at a time.
+- "Did not accept the code": the label is from before the last `provision.py`.
+- Pairing breaks: `btmon` on the board. "Numeric comparison failed" means that BlueZ asked and nobody answered: another program has taken the place of the default agent.
+
+Done when, on the real devices: the printed label pairs in a few seconds; a label with a wrong key is refused; cutting the sensor's power gives "Radio link lost" within 3 s and the values go stale; the power back brings them back without the label; restarting `hubd` keeps the sensor; "Let sensor go" returns to the simulator, and the banner tells which one is shown.

@@ -6,21 +6,22 @@ use alloc::{string::String, vec::Vec};
 pub type Ms = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Param { HeartRate, SpO2, RespRate, Temperature }
+pub enum Param { HeartRate, SpO2, RespRate, Temperature, /// Not a vital sign: what a light sensor sees.
+    Light }
 
 impl Param {
-    pub const ALL: [Param; 4] = [Param::HeartRate, Param::SpO2, Param::RespRate, Param::Temperature];
+    pub const ALL: [Param; 5] = [Param::HeartRate, Param::SpO2, Param::RespRate, Param::Temperature, Param::Light];
     pub fn name(self) -> &'static str {
-        match self { Param::HeartRate => "HR", Param::SpO2 => "SpO2", Param::RespRate => "RESP", Param::Temperature => "TEMP" }
+        match self { Param::HeartRate => "HR", Param::SpO2 => "SpO2", Param::RespRate => "RESP", Param::Temperature => "TEMP", Param::Light => "LUX" }
     }
     pub fn from_name(n: &str) -> Option<Param> { Self::ALL.into_iter().find(|p| p.name() == n) }
     /// UCUM code (MOD-06).
     pub fn unit(self) -> &'static str {
-        match self { Param::HeartRate | Param::RespRate => "/min", Param::SpO2 => "%", Param::Temperature => "Cel" }
+        match self { Param::HeartRate | Param::RespRate => "/min", Param::SpO2 => "%", Param::Temperature => "Cel", Param::Light => "lx" }
     }
     /// IEEE 11073-10101 code where it has been confirmed (MOD-05).
     pub fn mdc(self) -> Option<u32> {
-        match self { Param::HeartRate => Some(147842), Param::SpO2 => Some(150456), Param::RespRate => Some(151578), Param::Temperature => None }
+        match self { Param::HeartRate => Some(147842), Param::SpO2 => Some(150456), Param::RespRate => Some(151578), Param::Temperature | Param::Light => None }
     }
 }
 
@@ -68,7 +69,7 @@ impl Metric {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WaveKind { Ecg, Ppg, Resp }
+pub enum WaveKind { Ecg, Ppg, Resp, Light }
 
 /// Consecutive samples, scaled 0..1 for display. A jump in `seq` is a gap and must be drawn as one (DAT-07).
 #[derive(Clone, Debug, PartialEq)]

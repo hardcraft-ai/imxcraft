@@ -27,6 +27,8 @@ first; `docs/requirements.fi.md` (Finnish) is the specification, and its numbers
 | `panel` | framebuffer, touch, traces without a GPU |
 | `monitor-ui` | the screen (Slint) |
 | `mcpd` | MCP server for AI agents |
+| `sensor-proto`, `sensor-link` | a Bluetooth sensor's protocol; pairing by the label's QR code and the board's camera, measurements to `hubd` |
+| `sensors/pico-w` (own workspace) | the sensor itself, on a Raspberry Pi Pico W |
 | `display-bench` | drawing benchmark |
 
 Skills for the usual tasks are in `skills/`. Look at a rendered or real screen before saying that a visual change works.

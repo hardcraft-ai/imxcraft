@@ -80,6 +80,8 @@ pub enum ToHub {
     // person at the device
     Alive, Acknowledge { id: u16 }, PauseAudio, ResumeAudio,
     AgentEnabled { on: bool }, DismissText, Decide { id: u32, accept: bool }, ShotDone,
+    /// Back from a sensor to the simulator, when hubd runs with `--source auto`.
+    UseSimulator,
     // both, simulator only
     Scenario { id: String },
     // agent
@@ -114,13 +116,33 @@ pub const SOURCE_PROTOCOL: u32 = 1;
 pub enum FromSource {
     /// First message; another protocol number is refused (HAL-03).
     Hello { protocol: u32, name: String, version: String },
-    /// `name`: HR, SpO2, RESP, TEMP. `validity`: valid, questionable, invalid, sensor_off.
+    /// `name`: HR, SpO2, RESP, TEMP, LUX. `validity`: valid, questionable, invalid, sensor_off.
     Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
-    /// `kind`: ecg, ppg, resp. Samples 0..1000 for display; `age_ms` is the age of the first one.
+    /// `kind`: ecg, ppg, resp, light. Samples 0..1000 for display; `age_ms` is the age of the first one.
     Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
     /// Radio link between sensors and hub.
     Link { up: bool },
 }
+
+/// Socket of `sensor-link`, in [`DIR`]: only the screen and the board's button may use it, never an agent.
+pub const PAIR: &str = "pair.sock";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum PairRequest { Open, Close, /// The button: opens, or closes what is open.
+    Toggle, /// The paired sensor is let go.
+    Forget }
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
+    OtherCode, Connecting, Paired, /// The sensor does not know the label's key.
+    Refused, NotFound, NoCamera }
+/// `frame` moves when there is a new picture in [`PREVIEW`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32 }
+/// Camera picture for the screen, 24-bit RGB; there only while the camera is on.
+pub const PREVIEW: &str = "/run/imxcraft/preview.rgb";
+pub const PREVIEW_W: usize = 472;
+pub const PREVIEW_H: usize = 420;
 
 /// One end of a connection; never blocks.
 pub struct Peer { s: UnixStream, buf: Vec<u8>, pub open: bool }
