@@ -25,3 +25,13 @@ the schematic, not with another board.
 
 Change `SNAPSHOT`, build, and compare `NAME-packages.txt` with the old one. If the kernel changed, DKMS modules must build; the build stops if they
 do not. A device tree is compiled against the new kernel's headers automatically.
+
+## Fast start
+
+Measure first: `systemd-analyze`, and the largest gaps in `dmesg`. On an i.MX7D this took the first picture from 26 to 5.6 s and the demo from 26 to 11.6 s after the kernel began:
+
+- Put **every** driver the display needs (bridge, panel, backlight, PWM) in the initramfs. A display controller without its bridge waits, silently, until udev runs from the root file system.
+- `MODULES=list` with the board's own list; keep the old initramfs and a boot entry that uses it until the new one has started.
+- A script in `scripts/init-top` that loads the display drivers beside the rest and writes a raw picture to `/dev/fb0`.
+- `quiet`, and **no `console=tty0`**: start-up text on the display scrolls the picture.
+- The demo's units have `DefaultDependencies=no` and need only a writable root; network and sound come up behind the picture.

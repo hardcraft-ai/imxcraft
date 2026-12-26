@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=imxCraft measuring process (demo, simulated data)
+# Early: only the root file system must be writable. Sound, network and the rest come up behind the picture
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Conflicts=shutdown.target
+Before=shutdown.target
 # The display driver may load after us: keep trying, never give up
 StartLimitIntervalSec=0
 [Service]

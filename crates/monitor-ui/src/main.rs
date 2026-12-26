@@ -113,10 +113,12 @@ fn main() {
     let mut queue: VecDeque<(u64, f32)> = VecDeque::new();
     let (mut hub, mut tried, mut alive): (Option<Peer>, u64, u64) = (None, 0, 0);
     let (mut last, mut heard, mut pen_us): (State, u64, u64) = (State { agent: hub_ipc::AgentView { enabled: true, ..Default::default() }, ..Default::default() }, 0, 0);
-    let (mut shot, mut covered) = (false, false);
+    let (mut shot, mut covered, mut looked) = (false, false, 0);
     loop {
         screen.wait_vsync();
         let mono = monotonic_ms();
+        // the touch driver may load after us
+        if touch.is_none() && mono - looked > 500 { looked = mono; touch = TouchPanel::find(); }
         if let Some(t) = &mut touch { for e in t.poll() { screen.dispatch(e); } }
         if hub.is_none() && mono - tried > 500 { tried = mono; hub = Peer::connect("ui.sock").ok(); queue.clear(); }
         if let Some(h) = &mut hub {
