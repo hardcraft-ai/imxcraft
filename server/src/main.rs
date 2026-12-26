@@ -52,13 +52,18 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     book.event("connected", serde_json::json!({}));
     let (mut to, mut from) = ws.split();
     let (started, mut beat) = (Instant::now(), tokio::time::interval(Duration::from_secs(2)));
-    let mut heard = Instant::now();
+    let (mut heard, mut ask) = (Instant::now(), true);
     loop {
         // the same board has connected again: this is the old connection
         if b.now.lock().unwrap().connection != me { break; }
         tokio::select! {
             m = from.next() => {
                 heard = Instant::now();
+                // asked right after the board has sent something: a moment later its Wi-Fi may sleep, and the answer would tell of that
+                if std::mem::take(&mut ask) {
+                    let t = (started.elapsed().as_micros() as u64).to_be_bytes();
+                    if to.send(Message::Ping(Bytes::copy_from_slice(&t))).await.is_err() { break; }
+                }
                 match m {
                     Some(Ok(Message::Text(t))) => {
                         let line: Arc<str> = t.as_str().into();
@@ -86,8 +91,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
             }
             _ = beat.tick() => {
                 if heard.elapsed() > Duration::from_secs(8) { break; }
-                let t = (started.elapsed().as_micros() as u64).to_be_bytes();
-                if to.send(Message::Ping(Bytes::copy_from_slice(&t))).await.is_err() { break; }
+                ask = true;
             }
         }
     }
