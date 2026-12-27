@@ -6,7 +6,7 @@ use crate::{In, Kept, Out, hex, random, unhex};
 use hub::external::Line;
 use hub_ipc::{FromSource, Handover, PairPhase, PairRequest, PairState, SOURCE_PROTOCOL};
 use pairing::{for_hub, handover, near::Ear, tags::{self, Tags}};
-use sensor_proto::{Label, Message, STOP, Session, VERSION};
+use sensor_proto::{Label, Message, Session, VERSION};
 use std::{cell::RefCell, collections::{HashMap, VecDeque}, rc::Rc};
 use web_time::{Duration, Instant};
 
@@ -99,7 +99,7 @@ impl Sensors {
         s.moved = moved;
         let handle = s.handle.clone();
         match (std::mem::replace(&mut s.step, Step::Seeking), handle) {
-            (Step::Up { session, .. }, Some(handle)) => { self.out.push(Out::Write { handle, hex: hex(STOP) }); s.step = Step::Ending { at: Instant::now(), session }; self.all.push(s); }
+            (Step::Up { session, .. }, Some(handle)) => { self.out.push(Out::Write { handle, hex: hex(&session.stop()) }); s.step = Step::Ending { at: Instant::now(), session }; self.all.push(s); }
             (step, handle) => { if !matches!(step, Step::Seeking) && let Some(handle) = handle { self.out.push(Out::Disconnect { handle }); } Self::leave(&s); }
         }
     }
@@ -120,7 +120,8 @@ impl Sensors {
                 let (Some(s), Some(b)) = (self.all.iter_mut().find(|s| s.handle.as_ref() == Some(&handle)), unhex(&h)) else { return };
                 let Some(theirs) = b.strip_prefix(&[VERSION]).and_then(|t| <[u8; 16]>::try_from(t).ok()) else { eprintln!("{:?}: another protocol version", s.label); self.out.push(Out::Disconnect { handle }); return };
                 let mine = random();
-                let session = Session::new(&s.label.key, &theirs, &mine);
+                // sealed, so that the telephone does not ask its owner about pairing at every connection
+                let session = Session::sealed(&s.label.key, &theirs, &mine);
                 self.out.push(Out::Write { handle, hex: hex(&session.proof(&mine)) });
                 s.step = Step::Proving { at: now, session };
             }

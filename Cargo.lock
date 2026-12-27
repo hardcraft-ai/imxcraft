@@ -4042,6 +4042,7 @@ dependencies = [
 name = "sensor-proto"
 version = "0.1.0"
 dependencies = [
+ "chacha20",
  "heapless",
  "hmac",
  "sha2",

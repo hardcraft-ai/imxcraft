@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use hub_ipc::{Handover, PairPhase};
-use sensor_proto::{LIGHT, Label, Message, STOP, Session, Validity};
+use sensor_proto::{LIGHT, Label, Message, Session, Validity};
 use std::{thread::sleep, time::{Duration, Instant}};
 
 const L: Label = Label { address: [0xc0, 1, 2, 3, 4, 5], key: [7; 16] };
@@ -20,8 +20,8 @@ impl Rig {
             for o in serde_json::from_str::<Vec<Out>>(&self.p.orders()).unwrap() {
                 match &o {
                     Out::Connect { handle } => { assert_eq!(handle, "h"); let hex = hex(&[&[1][..], &self.s.number].concat()); self.tell(In::Hello { handle: "h".into(), hex }); }
-                    Out::Write { hex, .. } if *hex == super::hex(STOP) => self.s.stopped = true,
-                    Out::Write { hex, .. } => self.s.s = Session::accept(&self.s.label.key, &self.s.number, &unhex(hex).unwrap()),
+                    Out::Write { hex, .. } if self.s.s.as_ref().map_or(false, |s| s.is_stop(&unhex(hex).unwrap())) => self.s.stopped = true,
+                    Out::Write { hex, .. } => self.s.s = Session::accept_sealed(&self.s.label.key, &self.s.number, &unhex(hex).unwrap()),
                     Out::Disconnect { .. } => self.s.s = None,
                     _ => {}
                 }

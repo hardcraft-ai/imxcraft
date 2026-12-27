@@ -10,3 +10,4 @@ description = "What a sensor and the hub say to each other over Bluetooth, and w
 hmac = { version = "0.12", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 heapless = "0.9"
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }

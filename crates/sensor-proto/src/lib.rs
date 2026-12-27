@@ -5,10 +5,16 @@
 //! hub's camera proves to be beside the sensor. The key itself never goes over the air: each connection makes a new
 //! session key from it and two random numbers, the hub proves that it has it, and every packet carries a check made
 //! with it. So a stranger cannot read the sensor, another device cannot pass for it, and an old packet cannot be
-//! played again. The hub keeps the key in memory only. Privacy of the values is Bluetooth's own encryption
-//! (LE Secure Connections), asked for by the hub before anything else.
+//! played again. The hub keeps the key in memory only.
+//!
+//! There are two ways to keep the values private. The first is Bluetooth's own encryption (LE Secure Connections), asked for by
+//! the hub before anything else. A telephone asks its owner about that at every connection, also when a link that broke is made
+//! again. In the second, a *sealed* session, Bluetooth is not asked: the packets themselves are encrypted, with a key made for
+//! the session from the label's. The hub chooses by which proof it writes; it is one and the same
+//! characteristic, as telephones remember a device's list of them and do not see one added later.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+use chacha20::{ChaCha20, cipher::{KeyIvInit, StreamCipher}};
 use heapless::{String, Vec};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -72,11 +78,15 @@ fn mac(key: &[u8], parts: &[&[u8]]) -> Hmac<Sha256> {
     m
 }
 
-/// One connection's key and packet counter.
-pub struct Session { key: [u8; 32], count: u32 }
+/// One connection's key and packet counter. `cipher`: of a sealed session.
+pub struct Session { key: [u8; 32], cipher: Option<[u8; 32]>, count: u32 }
 impl Session {
     pub fn new(label_key: &[u8; 16], sensor: &[u8; 16], hub: &[u8; 16]) -> Session {
-        Session { key: mac(label_key, &[b"session", sensor, hub]).finalize().into_bytes().into(), count: 0 }
+        Session { key: mac(label_key, &[b"session", sensor, hub]).finalize().into_bytes().into(), cipher: None, count: 0 }
+    }
+    pub fn sealed(label_key: &[u8; 16], sensor: &[u8; 16], hub: &[u8; 16]) -> Session {
+        let key: [u8; 32] = mac(label_key, &[b"sealed session", sensor, hub]).finalize().into_bytes().into();
+        Session { cipher: Some(mac(&key, &[b"cipher"]).finalize().into_bytes().into()), key, count: 0 }
     }
     /// The hub's side: its number and the proof, to write to the sensor.
     pub fn proof(&self, hub: &[u8; 16]) -> [u8; 32] {
@@ -85,14 +95,24 @@ impl Session {
         out[16..].copy_from_slice(&mac(&self.key, &[b"hub"]).finalize().into_bytes()[..16]);
         out
     }
-    /// The sensor's side: a session only for a hub that has the key.
-    pub fn accept(label_key: &[u8; 16], sensor: &[u8; 16], written: &[u8]) -> Option<Session> {
-        let hub: [u8; 16] = written.get(..16)?.try_into().ok()?;
-        let s = Session::new(label_key, sensor, &hub);
-        mac(&s.key, &[b"hub"]).verify_truncated_left(written.get(16..32)?).ok()?;
-        (written.len() == 32).then_some(s)
+    fn proven(self, written: &[u8]) -> Option<Session> {
+        mac(&self.key, &[b"hub"]).verify_truncated_left(written.get(16..32)?).ok()?;
+        (written.len() == 32).then_some(self)
     }
-    /// `age_ms`: how old the first sample or the value is now.
+    /// The sensor's side: a session only for a hub that has the key.
+    pub fn accept(label_key: &[u8; 16], sensor: &[u8; 16], written: &[u8]) -> Option<Session> { Session::new(label_key, sensor, &written.get(..16)?.try_into().ok()?).proven(written) }
+    pub fn accept_sealed(label_key: &[u8; 16], sensor: &[u8; 16], written: &[u8]) -> Option<Session> { Session::sealed(label_key, sensor, &written.get(..16)?.try_into().ok()?).proven(written) }
+    pub fn is_sealed(&self) -> bool { self.cipher.is_some() }
+    /// What ends a sealed session, written where the proof was. As nobody else can make it, nobody else can end it.
+    pub fn stop(&self) -> [u8; 16] { mac(&self.key, &[b"stop"]).finalize().into_bytes()[..16].try_into().expect("16 bytes") }
+    pub fn is_stop(&self, written: &[u8]) -> bool { written.len() == 16 && mac(&self.key, &[b"stop"]).verify_truncated_left(written).is_ok() }
+    /// The packet's number is what makes each one's key stream different; only the sensor sends any.
+    fn cover(&self, count: u32, p: &mut [u8]) {
+        let Some(key) = &self.cipher else { return };
+        let mut nonce = [0; 12]; nonce[..4].copy_from_slice(&count.to_le_bytes());
+        ChaCha20::new(key.into(), &nonce.into()).apply_keystream(p);
+    }
+    /// `age_ms`: how old the first sample or the value is now. The number comes second and stays readable; the kind before it does too.
     pub fn seal(&mut self, m: &Message, age_ms: u16) -> Packet {
         let mut p = Packet::new();
         self.count += 1;
@@ -100,6 +120,7 @@ impl Session {
         let _ = p.extend_from_slice(&self.count.to_le_bytes());
         let _ = p.extend_from_slice(&age_ms.to_le_bytes());
         m.write(&mut p);
+        self.cover(self.count, &mut p[5..]);
         let tag = mac(&self.key, &[b"data", &p]).finalize().into_bytes();
         let _ = p.extend_from_slice(&tag[..TAG]);
         p
@@ -111,7 +132,9 @@ impl Session {
         let count = u32::from_le_bytes(data.get(1..5)?.try_into().ok()?);
         if count <= self.count { return None; }
         self.count = count;
-        Some((count, u16::from_le_bytes(data.get(5..HEAD)?.try_into().ok()?), Message::read(data[0], &data[HEAD..])?))
+        let mut plain = Packet::from_slice(data).ok()?;
+        self.cover(count, plain.get_mut(5..)?);
+        Some((count, u16::from_le_bytes(plain.get(5..HEAD)?.try_into().ok()?), Message::read(plain[0], &plain[HEAD..])?))
     }
 }
 
@@ -183,5 +206,19 @@ mod tests {
         assert_eq!(hub.open(&a), Some((1, 12, v)));
         assert_eq!(hub.open(&a), None, "played again");
         assert_eq!(hub.open(&b), Some((2, 200, w)));
+    }
+    #[test] fn a_sealed_session_hides_the_values_and_ends_by_its_own_word() {
+        let hub = Session::sealed(&K, &[1; 16], &[2; 16]);
+        let proof = hub.proof(&[2; 16]);
+        assert!(Session::accept(&K, &[1; 16], &proof).is_none() && Session::accept_sealed(&K, &[1; 16], &pair().1.proof(&[2; 16])).is_none(), "neither passes for the other");
+        assert!(Session::accept_sealed(&[8; 16], &[1; 16], &proof).is_none() && Session::accept_sealed(&K, &[3; 16], &proof).is_none());
+        let (mut sensor, mut hub) = (Session::accept_sealed(&K, &[1; 16], &proof).unwrap(), hub);
+        let v = Message::Value { what: LIGHT, validity: Validity::Valid, milli: 364_000 };
+        let (a, b, open) = (sensor.seal(&v, 12), sensor.seal(&v, 12), pair().0.seal(&v, 12));
+        assert_eq!(a.len(), open.len());
+        assert!(a[5..a.len() - TAG] != b[5..b.len() - TAG] && a[5..a.len() - TAG] != open[5..open.len() - TAG]);
+        for i in 0..a.len() { let mut x = a.clone(); x[i] ^= 1; assert!(hub.open(&x).is_none()); }
+        assert_eq!((hub.open(&a), hub.open(&a), hub.open(&b)), (Some((1, 12, v.clone())), None, Some((2, 12, v))));
+        assert!(sensor.is_stop(&hub.stop()) && !sensor.is_stop(STOP) && !sensor.is_stop(&[]) && !pair().0.is_stop(&hub.stop()));
     }
 }

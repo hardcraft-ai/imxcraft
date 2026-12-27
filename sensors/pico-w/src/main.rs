@@ -185,6 +185,7 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
             if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
                 STATE.store(3, Relaxed);
                 STOP.reset();
+                let word = session.is_sealed().then(|| session.stop());
                 // seen also while in use, though not to be connected to: another hub held against it can ask for it
                 let beacon = async {
                     let often = AdvertisementParameters { interval_min: Duration::from_millis(150), interval_max: Duration::from_millis(200), ..Default::default() };
@@ -196,11 +197,11 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
                     }
                 };
                 // the hub has gone: at once to be found again
-                if let First(()) = select3(events(&server, &conn), give(&server, &conn, session), beacon).await { continue; }
-                if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn)).await { continue; }
-            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn)).await; } // the refusal goes out first
+                if let First(()) = select3(events(&server, &conn, word), give(&server, &conn, session), beacon).await { continue; }
+                if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn, None)).await { continue; }
+            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn, None)).await; } // the refusal goes out first
             conn.raw().disconnect();
-            let _ = with_timeout(Duration::from_secs(2), events(&server, &conn)).await;
+            let _ = with_timeout(Duration::from_secs(2), events(&server, &conn, None)).await;
         }
     };
     let run = async { loop { let _ = runner.run().await; Timer::after_secs(1).await; } };
@@ -208,7 +209,7 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
     unreachable!()
 }
 
-/// Until the hub has written a right proof over an encrypted link. `None`: a wrong one, or the link ended.
+/// Until the hub has written a right proof: over an encrypted link, or for a sealed session, which needs none. `None`: a wrong one, or the link ended.
 async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, key: &[u8; 16], number: &[u8; 16]) -> Option<Session> {
     loop {
         match conn.next().await {
@@ -217,11 +218,14 @@ async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketP
                 let (mut answer, mut early) = (None, false);
                 if let GattEvent::Write(w) = &event && w.handle() == server.hub.proof.handle {
                     let private = matches!(conn.raw().security_level(), Ok(l) if l != SecurityLevel::NoEncryption);
-                    if private { answer = Some(Session::accept(key, number, w.data())); } else { early = true; }
+                    let (sealed, open) = (Session::accept_sealed(key, number, w.data()), Session::accept(key, number, w.data()));
+                    early = open.is_some() && !private;
+                    answer = Some(sealed.or(open));
                 }
                 if early { if let Ok(r) = event.reject(AttErrorCode::INSUFFICIENT_ENCRYPTION) { r.send().await; } continue; }
                 match answer {
-                    Some(None) => { if let Ok(r) = event.reject(AttErrorCode::INSUFFICIENT_AUTHENTICATION) { r.send().await; } return None; }
+                    // not one of the codes at which a telephone asks its owner about pairing
+                    Some(None) => { if let Ok(r) = event.reject(AttErrorCode::VALUE_NOT_ALLOWED) { r.send().await; } return None; }
                     a => { if let Ok(r) = event.accept() { r.send().await; } if let Some(s) = a { return s; } }
                 }
             }
@@ -230,12 +234,12 @@ async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketP
     }
 }
 /// Until the link has ended.
-async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>) {
+async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, sealed: Option<[u8; 16]>) {
     loop {
         match conn.next().await {
             GattConnectionEvent::Disconnected { .. } => return,
             GattConnectionEvent::Gatt { event } => {
-                let stop = matches!(&event, GattEvent::Write(w) if w.handle() == server.hub.proof.handle && w.data() == sensor_proto::STOP);
+                let stop = matches!(&event, GattEvent::Write(w) if w.handle() == server.hub.proof.handle && match &sealed { Some(s) => w.data() == s, None => w.data() == sensor_proto::STOP });
                 if let Ok(r) = event.accept() { r.send().await; }
                 if stop { STOP.signal(()); }
             }

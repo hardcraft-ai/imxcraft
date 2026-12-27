@@ -39,6 +39,8 @@ does: run it after a change to the pairing, on either side.
 
 1. The person opens **+ Sensor** on the hub's screen, or presses the board's button, and shows the label to the camera.
 2. The hub connects to the address on the label. Bluetooth encrypts the link (LE Secure Connections, no bond kept).
+   A telephone as the hub does without that, as it would ask its owner at every connection: the packets themselves are
+   encrypted (ChaCha20) with a key made for the session. The sensor sees from the proof of step 3 which way the hub wants.
 3. The hub proves that it has the label's key, without sending it. The sensor gives nothing before that.
 4. Every packet carries a check made with the session's key, and a number. A false, changed or repeated packet is dropped.
 
