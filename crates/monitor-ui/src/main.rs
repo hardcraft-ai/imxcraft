@@ -48,7 +48,9 @@ fn main() {
     let (a, n) = (asked.clone(), next.clone());
     ui.on_next_scenario(move || a.borrow_mut().push(ToHub::Scenario { id: SCENARIOS[(*n.borrow() + 1) % SCENARIOS.len()].into() }));
 
-    let a = asked.clone(); ui.on_ai_switch(move |on| a.borrow_mut().push(ToHub::AgentEnabled { on }));
+    // the switch answers with a word, for the row it is on is small
+    let switched = Rc::new(RefCell::new(None::<(bool, u64)>));
+    let (a, w) = (asked.clone(), switched.clone()); ui.on_ai_switch(move |on| { a.borrow_mut().push(ToHub::AgentEnabled { on }); *w.borrow_mut() = Some((on, monotonic_ms())); });
     let a = asked.clone(); ui.on_dismiss(move || a.borrow_mut().push(ToHub::DismissText));
     let waiting = Rc::new(RefCell::new(0));
     let (a, n) = (asked.clone(), waiting.clone()); ui.on_decide(move |accept| a.borrow_mut().push(ToHub::Decide { id: *n.borrow(), accept }));
@@ -98,6 +100,8 @@ fn main() {
 
         ui.set_hub_ok(ok || (heard == 0 && mono - tried < 400));
         show(&ui, &last, mono, local_time(), fi);
+        let word = switched.borrow().filter(|(on, at)| *on == last.agent.enabled && mono - at < 3_000 && last.notice.is_none());
+        if let Some((on, _)) = word { ui.set_notice(ai_text(on, fi).into()); }
         show_pairing(&ui, &pair, &mut picture);
         // without a lamp to put out, the picture goes on
         let want = if lamp.is_some() { rest.light(&last, ok, mono) } else { Light::Full };
@@ -107,7 +111,7 @@ fn main() {
         // the new picture first, then the light
         if want != lit { if lit == Light::Off { screen.renew_all(); screen.power(true); } lit = want; if let Some(l) = &lamp { match want { Light::Full => l.full(), Light::Dim => l.dim(), Light::Off => l.off() } } }
 
-        trace.draw(&last, covers(&last) || pair.open, ok, mono, &mut screen);
+        trace.draw(&last, covers(&last) || word.is_some() || pair.open, ok, mono, &mut screen);
         if std::mem::take(&mut shot) && screen.save_ppm(hub_ipc::SHOT).is_ok() && let Some(h) = &mut hub { h.send(&ToHub::ShotDone); }
     }
 }

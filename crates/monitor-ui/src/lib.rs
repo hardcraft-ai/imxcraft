@@ -77,6 +77,9 @@ fn scenario_name(id: &str, fi: bool) -> &str {
     match id { "stable" => "vakaa", "desaturation" => "happi laskee", "tachycardia" => "syke nousee", "sensor-off" => "anturi irti", "radio-loss" => "radiokatko", "noisy" => "häiriöitä", o => o }
 }
 
+pub fn ai_text(on: bool, fi: bool) -> &'static str {
+    match (on, fi) { (true, true) => "Tekoäly sallittu", (false, true) => "Tekoäly pois päältä", (true, false) => "AI allowed", (false, false) => "AI switched off" }
+}
 fn battery_text(b: &hub_ipc::Battery, fi: bool) -> String {
     let left = match b.minutes_left { _ if b.charging => if fi { "lataa" } else { "charging" }.into(), None => String::new(), Some(m) if m < 120 => format!("~{} min", m / 5 * 5), Some(m) => format!("~{} h", m / 60) };
     format!("{} % {left}", b.percent)
@@ -180,6 +183,12 @@ mod tests {
         assert!(differ(&a, &b, 240..480, 389..486) && !differ(&a, &b, 0..480, 0..389) && !differ(&a, &b, 0..240, 389..486) && !differ(&a, &b, 0..480, 486..800));
         assert!(differ(&a, &one, 0..480, 230..486) && !differ(&a, &one, 0..480, 0..228) && !differ(&a, &one, 0..480, 487..800));
         if let Ok(p) = std::env::var("PICTURES") { a.save_ppm(&format!("{p}/two.ppm")).unwrap(); b.save_ppm(&format!("{p}/two-lost.ppm")).unwrap(); one.save_ppm(&format!("{p}/one.ppm")).unwrap(); }
+    }
+    #[test] fn a_switched_off_agent_is_seen_from_the_status_row() {
+        let with = |enabled, here: bool| render(&state(None, AgentView { enabled, client: here.then(|| "MCP".into()), ..Default::default() }), true);
+        let (off, idle, here) = (with(false, false), with(true, false), with(true, true));
+        assert!(off.ram != idle.ram && idle.ram != here.ram && off.ram[128 * 480..] == here.ram[128 * 480..]);
+        if let Ok(p) = std::env::var("PICTURES") { off.save_ppm(&format!("{p}/ai-off.ppm")).unwrap(); idle.save_ppm(&format!("{p}/ai-idle.ppm")).unwrap(); }
     }
     #[test] fn wifi_bars_follow_the_level() {
         let w = |connected, dbm| wifi_view(&hub_ipc::Wifi { connected, dbm }, true);

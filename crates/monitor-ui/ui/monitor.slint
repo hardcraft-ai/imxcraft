@@ -86,7 +86,9 @@ export component Monitor inherits Window {
     Small { x: 10px; y: 70px; text: "DEMO-0001"; color: Ink.text; }
     Small { x: 170px; y: 70px; text: root.scenario; }
     // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
-    Small { x: 322px; y: 70px; text: !root.ai-on ? "–" : root.ai-here ? "AI" : ""; color: #a99be8; }
+    // bright: connected; dim: allowed, nobody there; struck through: switched off
+    Small { x: 326px; y: 70px; text: "AI"; color: root.ai-on && root.ai-here ? #a99be8 : #8a7b69; }
+    if !root.ai-on: Rectangle { x: 322px; y: 85px; width: 34px; height: 3px; background: Ink.text; }
     TouchArea { x: 160px; y: 72px; width: 320px; height: 56px; clicked => { root.ai-switch(!root.ai-on); } }
     Small { x: 376px; y: 70px; text: root.clock; color: Ink.text; }
     Rectangle { x: 456px; y: 79px; width: 14px; height: 14px; border-radius: 7px; background: root.beat && root.hub-ok ? Ink.text : #5a4e42; }
