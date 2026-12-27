@@ -65,6 +65,11 @@ button, proposes a note that a person decides by touch, and starts simulator sce
 acknowledge or change an alarm. Touching the status row switches agents off and on. Every request is in
 `/var/log/imxcraft-alarms.log`.
 
+## Updates without a cable
+
+A signed package is offered on the board's screen, installed beside the version in use when the person says yes, and taken back by itself if
+it does not work. Not while a sensor is paired; the power may go at any moment. How: [`skills/update-boards`](skills/update-boards/SKILL.md).
+
 ## Your own sensors
 
 `hubd --source external` takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.

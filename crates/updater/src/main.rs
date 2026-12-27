@@ -21,8 +21,11 @@ const PRODUCT: &str = "/etc/imxcraft/product";
 const UNITS: [&str; 4] = ["hubd", "monitor-ui", "sensor-link", "hub-link"];
 /// The new version has passed when everything has run this long without starting again…
 const STEADY: Duration = Duration::from_secs(10);
-/// …and has failed if that has not come true by now.
-const LIMIT: Duration = Duration::from_secs(60);
+/// …and has failed if that has not come true by now; a board that has just been started gets longer.
+const LIMIT: Duration = Duration::from_secs(25);
+const LIMIT_AT_START: Duration = Duration::from_secs(60);
+/// A program that systemd has had to start again this often is not waited for.
+const CRASHES: u32 = 3;
 
 fn unit(name: &str, what: &str) -> String {
     Command::new("systemctl").args(["show", "--value", "-p", what, name]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
@@ -76,7 +79,10 @@ impl Daemon {
             if let Some(w) = trouble { why = w; }
             last = now;
             if since.elapsed() >= STEADY { eprintln!("{}: passed after {:.0} s", t.version, began.elapsed().as_secs_f32()); return self.slots.pass(); }
-            if began.elapsed() >= LIMIT {
+            // sensor-link gives up a few times while the board starts, before Bluetooth is there
+            let crashed = self.units.iter().find(|u| restart && unit(u, "NRestarts").parse().unwrap_or(0) >= CRASHES);
+            if let Some(u) = crashed { why = format!("{u} starts again and again"); }
+            if crashed.is_some() || began.elapsed() >= if restart { LIMIT } else { LIMIT_AT_START } {
                 if why.is_empty() { why = "a program starts again and again".into(); }
                 eprintln!("{}: {why}; back to the version before", t.version);
                 self.slots.back(&why)?; self.start_units();
