@@ -35,6 +35,8 @@ first; `docs/requirements.md` is the specification, and its numbers (ALM-07, UI-
 | `sensor-proto`, `sensor-link` | a Bluetooth sensor's protocol; pairing by the label's QR code and the board's camera, measurements to `hubd` |
 | `sensors/pico-w` (own workspace) | the sensor itself, on a Raspberry Pi Pico W |
 | `hub-link`, `server` (own workspace), `monitor-web` | the screen live in a browser and the measurements in PostgreSQL: `server/README.md` |
+| `hub`, `pairing` | what a board and a telephone do alike: whose values count, the alarm's tones; ties of tags, handover, nearness |
+| `hub-phone` | the whole hub as one web page for a telephone's app, which lends its radio: `phone/README.md` |
 | `updater` | signed updates: two versions side by side, a trial, the way back. Judges what it installs, so it is not in the packages: skill `update-boards` |
 | `display-bench` | drawing benchmark |
 
