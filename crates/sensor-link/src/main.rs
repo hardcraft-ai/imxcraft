@@ -10,6 +10,7 @@ mod agent;
 mod att;
 mod handover;
 mod level;
+mod nearby;
 mod tags;
 use att::{Link, Refusal};
 use hub_ipc::{DIR, FromSource, HANDOVER, Handover, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
@@ -107,7 +108,7 @@ struct Sensor { label: Label, stop: Arc<AtomicBool>, up: Arc<AtomicBool>, /// Ha
     held: Arc<AtomicBool>, moved: Arc<AtomicBool>, /// Let go so that another hub may have it at once.
     free: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
 impl Sensor {
-    fn start(label: Label, agent: Arc<agent::Keeper>, search: Duration) -> Sensor {
+    fn start(label: Label, agent: Arc<agent::Keeper>, radio: Arc<nearby::Radio>, search: Duration) -> Sensor {
         let (stop, (tell, events)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
         let (over, l) = (stop.clone(), label.clone());
         let on = Arc::new(AtomicBool::new(false)); let up_now = on.clone();
@@ -122,7 +123,7 @@ impl Sensor {
                 let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 let left = if known { search.saturating_sub(heard.elapsed()) } else { LIMIT };
                 let mut up = false;
-                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; on.store(true, Relaxed); ours.store(true, Relaxed); let _ = tell.send(Event::Paired); });
+                let r = session(&label, &radio, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; on.store(true, Relaxed); ours.store(true, Relaxed); let _ = tell.send(Event::Paired); });
                 on.store(false, Relaxed);
                 if over.load(Relaxed) { if went.load(Relaxed) && let Some(h) = &mut hub { h.send(&FromSource::LetGo); } break; }
                 eprintln!("{label:?}: {}", match &r { Ok(()) => "silent".into(), Err(e) => e.to_string() });
@@ -151,11 +152,13 @@ impl Drop for Sensor { fn drop(&mut self) { self.stop.store(true, Relaxed); } }
 /// wait. Set each time: a radio that has been started again has its defaults back. In units of 1.25 ms, 15 to 20 ms.
 fn short_interval() { for (n, v) in [("min", "12"), ("max", "16")] { let _ = std::fs::write(format!("/sys/kernel/debug/bluetooth/hci0/conn_{n}_interval"), v); } }
 
-fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, limit: Duration, mut paired: impl FnMut()) -> Result<(), Refusal> {
+fn session(label: &Label, radio: &nearby::Radio, over: &AtomicBool, hub: &mut Option<Peer>, limit: Duration, mut paired: impl FnMut()) -> Result<(), Refusal> {
     let started = Instant::now();
     let id = label.address.map(|b| format!("{b:02X}")).concat();
+    let quiet = radio.quiet();
     short_interval();
     let mut link = Link::connect(label.address, limit)?;
+    drop(quiet);
     let connected = started.elapsed();
     link.mtu()?;
     let [hello, proof, data] = link.find([sensor_proto::SESSION, sensor_proto::PROOF, sensor_proto::DATA])?;
@@ -235,6 +238,12 @@ fn main() {
     // `fresh`: whose label was read, and when it was paired
     let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(TAGS.into(), std::fs::read_to_string(TAGS_KEY).ok().as_deref()), None::<(Label, Instant)>, false);
     let mut asked = None::<(String, Instant)>; // a tag, until the server has told what it stands for
+    let (radio, heard, mut ear) = match args.iter().position(|a| a == "--nearby") {
+        Some(i) => { let (r, h) = nearby::listen().expect("Bluetooth"); (r, Some(h), nearby::Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
+        None => (nearby::off(), None, nearby::Ear::new(0)),
+    };
+    // a sensor nearby: asked from the server as a tag that has the sensor's address for its number, which no tag has; then the person
+    let (mut near, mut offer) = (None::<(String, Instant)>, None::<Label>);
     let (mut state, mut sent, mut until) = (PairState::default(), PairState::default(), Instant::now());
     loop {
         std::thread::sleep(Duration::from_millis(if camera.is_some() { 15 } else { 50 }));
@@ -249,8 +258,12 @@ fn main() {
                 }
                 continue;
             }
+            if matches!(r, PairRequest::Accept) || matches!(r, PairRequest::Toggle) && state.phase == PairPhase::Near {
+                if let Some(l) = offer.take() { found = Some(l); by_tag = true; }
+                continue;
+            }
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
-            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { s.free.store(true, Relaxed); agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
+            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { ear.leave(s.label.address); s.free.store(true, Relaxed); agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
             else if camera.is_none() {
@@ -268,10 +281,16 @@ fn main() {
                 shown = asked.take().map(|a| a.0);
                 continue;
             }
+            if let (Handover::TagIs { tag, sealed }, Some((id, at))) = (&m, &mut near) && let Some(ours) = tags.heard(id, tag, sealed.as_deref()) {
+                if let Some(t) = ours { links.iter_mut().for_each(|p| p.send(&t)); }
+                *at -= ASK; // no need to wait longer
+                continue;
+            }
             let (answer, gone) = desk.hear(&m, &held, random());
             if let Some(i) = gone.and_then(|a| sensors.iter().position(|s| s.label.address == a)) {
                 let s = sensors.remove(i);
                 eprintln!("{:?}: handed over to another hub", s.label);
+                ear.leave(s.label.address); // the hubs may lie side by side
                 s.free.store(true, Relaxed);
                 s.moved.store(true, Relaxed); // before it is dropped, which stops it
                 agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":"));
@@ -296,6 +315,21 @@ fn main() {
                 (None, None) => PairPhase::TagUnknown,
             };
         }
+        for (a, dbm) in heard.iter().flat_map(|h| h.try_iter()) {
+            if !ear.hear(a, dbm, Instant::now()) || state.open || asked.is_some() || near.is_some() || sensors.iter().any(|s| s.label.address == a) { continue; }
+            let id = handover::text(&a);
+            eprintln!("Label {id}: nearby, {dbm} dBm");
+            match tags.ask(&id).filter(|_| !links.is_empty()) {
+                Some(q) => { links.iter_mut().for_each(|p| p.send(&q)); near = Some((id, Instant::now())); }
+                None => near = Some((id, Instant::now() - ASK)),
+            }
+        }
+        if let Some((id, _)) = near.take_if(|n| n.1.elapsed() >= ASK) && !state.open {
+            match tags.find(&id) {
+                Some(l) => { (state.open, state.phase, state.sensor) = (true, PairPhase::Near, id[8..].into()); offer = Some(l); until = Instant::now() + Duration::from_secs(10); }
+                None => eprintln!("Label {id}: never paired here, its label is needed"),
+            }
+        }
         let mut ended = false;
         if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => { found = Some(l); by_tag = false; } None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }
@@ -303,16 +337,23 @@ fn main() {
             camera = None;
             sensors.retain(|s| s.label.address != l.address);
             if sensors.len() == MOST { state.phase = PairPhase::Full; until = Instant::now() + Duration::from_secs(5); }
-            else { state.phase = PairPhase::Connecting; new = Some(l.clone()); let m = desk.ask(&l, random()); links.iter_mut().for_each(|p| p.send(&m)); sensors.push(Sensor::start(l, agent.clone(), search)); until = Instant::now() + Duration::from_secs(30); }
+            else { state.phase = PairPhase::Connecting; new = Some(l.clone()); let m = desk.ask(&l, random()); links.iter_mut().for_each(|p| p.send(&m)); sensors.push(Sensor::start(l, agent.clone(), radio.clone(), search)); until = Instant::now() + Duration::from_secs(30); }
         }
         sensors.retain(|s| s.events.try_iter().all(|e| {
             let shown = new.as_ref().is_some_and(|n| n.address == s.label.address) && state.phase == PairPhase::Connecting;
             let (phase, seconds, stays) = match e { Event::Paired => { state.paired = true; if shown && !by_tag { fresh = Some((s.label.clone(), Instant::now())); } (PairPhase::Paired, 2, true) } Event::Refused => (PairPhase::Refused, 5, false), Event::NotFound => (PairPhase::NotFound, 5, false), Event::GivenUp => return false };
+            // for finding it nearby, here and at the other hubs
+            if phase == PairPhase::Paired && heard.is_some() {
+                let id = handover::text(&s.label.address);
+                if tags.find(&id).as_ref() != Some(&s.label) && let Err(e) = tags.learn(&id, &s.label) { eprintln!("{:?}: {e}", s.label); }
+                if let Some(t) = tags.tie(&id) { links.iter_mut().for_each(|p| p.send(&t)); }
+            }
             if shown { state.phase = phase; until = Instant::now() + Duration::from_secs(seconds); }
             stays
         }));
         if state.open && Instant::now() > until { state.open = false; camera = None; }
         if !state.open && camera.is_none() && state.phase != PairPhase::Connecting { state.phase = PairPhase::Closed; }
+        if state.phase != PairPhase::Near { offer = None; }
         state.frame = count.load(Relaxed);
         if state != sent { sent = state.clone(); clients.iter_mut().for_each(|p| p.send(&state)); }
         clients.retain(|p| p.open);

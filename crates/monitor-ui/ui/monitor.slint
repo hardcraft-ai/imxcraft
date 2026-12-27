@@ -58,7 +58,7 @@ export component Monitor inherits Window {
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
     in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text; in property <string> notice;
     in property <string> trace;
-    in property <bool> pairing; in property <string> pair-phase; in property <image> pair-picture; in property <bool> pair-seen;
+    in property <bool> pairing; in property <string> pair-phase; in property <string> pair-sensor; callback pair-near(); in property <image> pair-picture; in property <bool> pair-seen;
     callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
 
@@ -139,7 +139,8 @@ export component Monitor inherits Window {
         TouchArea { clicked => { root.pair(false); } }
         Rectangle { x: 3px; y: 325px; width: 466px; height: 92px; background: #33291f;
             Text { x: 8px; width: 450px; height: 100%; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; font-size: 26px; font-weight: 700; color: Ink.text;
-                text: root.pair-phase == "looking" ? (Tr.fi ? "Näytä anturin QR-koodi kameralle" : "Show the sensor's QR code to the camera")
+                text: root.pair-phase == "near" ? (Tr.fi ? "Anturi " + root.pair-sensor + " on vieressä" : "Sensor " + root.pair-sensor + " is right here")
+                    : root.pair-phase == "looking" ? (Tr.fi ? "Näytä anturin QR-koodi kameralle" : "Show the sensor's QR code to the camera")
                     : root.pair-phase == "other_code" ? (Tr.fi ? "Tämä ei ole anturin koodi" : "This is not a sensor's code")
                     : root.pair-phase == "connecting" ? (Tr.fi ? "Anturi tunnistettu, yhdistetään…" : "Sensor known, connecting…")
                     : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
@@ -152,7 +153,12 @@ export component Monitor inherits Window {
                     : root.pair-phase == "full" ? (Tr.fi ? "Neljä anturia on jo käytössä" : "Four sensors are already in use")
                     : root.pair-phase == "not_found" ? (Tr.fi ? "Anturi ei vastaa. Onko siinä virta?" : "The sensor does not answer. Is it on?")
                     : root.pair-phase == "no_camera" ? (Tr.fi ? "Kamera ei vastaa" : "The camera does not answer") : ""; } }
-        if root.source == "live": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
+        if root.pair-phase == "near": Text { x: 8px; y: 20px; width: 456px; height: 60px; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Yhdistetäänkö?" : "Pair it?"; font-size: 33px; font-weight: 700; color: Ink.text; }
+        if root.pair-phase == "near": Rectangle { x: 0; y: 100px; width: 472px; height: 200px;
+            for yes in [true, false]: Rectangle { x: yes ? 12px : 242px; y: 0; width: 218px; height: 200px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: n.pressed ? #6b5d4d : #33291f;
+                Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Yhdistä" : "Pair") : (Tr.fi ? "Ei" : "No"); font-size: 40px; font-weight: 700; color: Ink.text; }
+                n := TouchArea { clicked => { if (yes) { root.pair-near(); } else { root.pair(false); } } } } }
+        if root.source == "live" && root.pair-phase != "near": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
             Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Irrota anturi" : "Let sensor go"; font-size: 26px; font-weight: 700; color: Ink.text; }
             off := TouchArea { clicked => { root.unpair(); } } }
     }

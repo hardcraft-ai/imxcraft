@@ -14,7 +14,22 @@ fn bad(what: &str) -> Error { Error::new(ErrorKind::InvalidData, what.to_string(
 
 impl Link {
     /// `address`: a static random one, most significant byte first.
+    ///
+    /// Several short tries. The radio reports an address once a scan and drops the rest as repeated: when it has heard a sensor
+    /// that another hub is just letting go, still not to be connected to, only a new scan hears that it is free.
     pub fn connect(address: [u8; 6], limit: Duration) -> io::Result<Link> {
+        let end = Instant::now() + limit;
+        let mut one = Duration::from_millis(450);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match Link::attempt(address, one.min(left).max(Duration::from_millis(100))) {
+                Err(_) if left > one => std::thread::sleep(Duration::from_millis(20)),
+                r => return r,
+            }
+            one = (one * 3 / 2).min(Duration::from_secs(4)); // a weak one is heard seldom
+        }
+    }
+    fn attempt(address: [u8; 6], limit: Duration) -> io::Result<Link> {
         let ok = |r: i32| if r < 0 { Err(Error::last_os_error()) } else { Ok(r) };
         let len = size_of::<Address>() as u32;
         unsafe {
@@ -24,7 +39,7 @@ impl Link {
             ok(libc::bind(fd.as_raw_fd(), (&raw const own).cast(), len))?;
             let encrypted: [u8; 2] = [2, 0]; // BT_SECURITY_MEDIUM
             ok(libc::setsockopt(fd.as_raw_fd(), 274, 4, encrypted.as_ptr().cast(), 2))?;
-            let t = libc::timeval { tv_sec: limit.as_secs() as _, tv_usec: 0 };
+            let t = libc::timeval { tv_sec: limit.as_secs() as _, tv_usec: limit.subsec_micros() as _ };
             ok(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const t).cast(), size_of_val(&t) as u32))?;
             let mut to = Address { family: 31, psm: 0, address, cid: ATT_CHANNEL.to_le(), kind: LE_RANDOM };
             to.address.reverse();
