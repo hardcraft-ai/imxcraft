@@ -133,8 +133,10 @@ impl Sensor {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // the kernel would keep the link for two seconds more, and the sensor would not know that it is free
-            if freed.load(Relaxed) { let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+            if freed.load(Relaxed) {
+                if !level::disconnect(label.address) { eprintln!("{label:?}: had no link to end"); }
+                let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            }
         });
         Sensor { label, stop, up: up_now, held, moved, free, events }
     }
@@ -166,9 +168,12 @@ fn session(label: &Label, over: &AtomicBool, hub: &mut Option<Peer>, limit: Dura
     let proven = started.elapsed();
     let (mut first, mut last, mut waves) = (true, 0, 0u32);
     let (mut lost, mut told) = (0, None::<Instant>);
-    while !over.load(Relaxed) {
-        // five packets a second: two seconds without one is a lost link
-        let Some((h, p)) = link.note(Duration::from_secs(2))? else { return Ok(()) };
+    let mut stopped = None::<Instant>;
+    // what is on its way when the sensor is let go still comes to us: no other hub will get it
+    while stopped.is_none_or(|t| t.elapsed() < Duration::from_millis(400)) {
+        if stopped.is_none() && over.load(Relaxed) { link.write(proof, sensor_proto::STOP)?; stopped = Some(Instant::now()); }
+        // some twelve packets a second: two seconds without one is a lost link
+        let Some((h, p)) = link.note(Duration::from_millis(if stopped.is_some() { 60 } else { 2_000 }))? else { return Ok(()) };
         if h != data { continue; }
         // only now is it known that the sensor has the key too
         let Some((count, age, m)) = s.open(&p) else { eprintln!("{label:?}: a packet that is not the sensor's"); continue };

@@ -167,16 +167,18 @@ fn main() {
         while let Ok((s, _)) = vi_l.accept() { if views.len() < 4 { views.extend(Peer::new(s)); changed = true; } }
         while let Ok((s, _)) = ag_l.accept() { if agents.len() < 4 { agents.extend(Peer::new(s)); changed = true; } }
         let mut other = feed.arrived(now);
+        // what a sensor that has just come brings along is told after the state that names it as the source
+        let (hold, mut later) = (other, vec![]);
         for i in feed.a().poll(now) {
             engine.input(&i);
             if let Input::Metric(m) = &i && m.source == Source::Live && now - m.at.min(now) > LATE_MS {
                 let status = match m.validity { Validity::Valid => "valid", Validity::Questionable => "questionable", Validity::Invalid => "invalid", Validity::SensorOff => "sensor_off" };
                 let p = FromHub::Past { name: f.quantity(m.param).name.clone(), at_ms: m.at, value: Some(m.value).filter(|v| v.is_finite()), status: status.into() };
-                views.iter_mut().for_each(|v| v.send(&p));
+                if hold { later.push(p); } else { views.iter_mut().for_each(|v| v.send(&p)); }
             }
             if let Input::Wave(w) = i {
                 let m = FromHub::Wave { kind: f.traces[w.kind.0 as usize].kind.clone(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
-                uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
+                if hold { later.push(m); } else { uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m)); }
             }
         }
         // the last sensor went to another hub: as when the person lets it go here
@@ -257,6 +259,7 @@ fn main() {
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }
+        for m in &later { if matches!(m, FromHub::Wave { .. }) { uis.iter_mut().for_each(|p| p.send(m)); } views.iter_mut().for_each(|p| p.send(m)); }
         views.retain(|p| p.open); uis.retain(|p| p.open); agents.retain(|p| p.open);
     }
 }

@@ -20,6 +20,8 @@ pub const SESSION: u128 = 0x5c0a0002_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const PROOF: u128 = 0x5c0a0003_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const DATA: u128 = 0x5c0a0004_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const MAX_PACKET: usize = 128;
+/// Written to the proof characteristic once paired: send no more, the hub reads what is on its way and then ends the link.
+pub const STOP: &[u8] = b"stop";
 const HEAD: usize = 7;
 const TAG: usize = 8;
 pub const MAX_BODY: usize = MAX_PACKET - HEAD - TAG;
