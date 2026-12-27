@@ -53,6 +53,7 @@ static MILLILUX: AtomicU32 = AtomicU32::new(0);
 static TOOK_US: AtomicU32 = AtomicU32::new(0);
 static SENT: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
+static NO_BEACON: AtomicU32 = AtomicU32::new(0);
 
 /// The label's address and key in the last 4 kB of the flash, written by provision.py.
 struct Identity { address: [u8; 6], key: [u8; 16] }
@@ -170,7 +171,7 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
     let serve = async {
         loop {
             STATE.store(1, Relaxed);
-            let Ok(a) = peripheral.advertise(&Default::default(), Advertisement::ConnectableScannableUndirected { adv_data: &adv[..len], scan_data: &[] }).await else { Timer::after_secs(1).await; continue };
+            let Ok(a) = peripheral.advertise(&Default::default(), Advertisement::ConnectableScannableUndirected { adv_data: &adv[..len], scan_data: &[] }).await else { Timer::after_millis(50).await; continue }; // the beacon is still ending
             let Ok(conn) = a.accept().await else { continue };
             let Ok(conn) = conn.with_attribute_server(&server) else { continue };
             STATE.store(2, Relaxed);
@@ -184,8 +185,18 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
             if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
                 STATE.store(3, Relaxed);
                 STOP.reset();
+                // seen also while in use, though not to be connected to: another hub held against it can ask for it
+                let beacon = async {
+                    let often = AdvertisementParameters { interval_min: Duration::from_millis(150), interval_max: Duration::from_millis(200), ..Default::default() };
+                    loop {
+                        match peripheral.advertise(&often, Advertisement::NonconnectableNonscannableUndirected { adv_data: &adv[..len] }).await {
+                            Ok(_on) => core::future::pending::<()>().await,
+                            Err(_) => { NO_BEACON.fetch_add(1, Relaxed); Timer::after_secs(1).await; }
+                        }
+                    }
+                };
                 // the hub has gone: at once to be found again
-                if let Either::First(()) = select(events(&server, &conn), give(&server, &conn, session)).await { continue; }
+                if let First(()) = select3(events(&server, &conn), give(&server, &conn, session), beacon).await { continue; }
                 if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn)).await { continue; }
             } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn)).await; } // the refusal goes out first
             conn.raw().disconnect();
@@ -305,11 +316,11 @@ async fn main(spawner: Spawner) {
             match select3(tick.next(), rx.read_packet(&mut buf), line.control_changed()).await {
                 First(()) => {
                     dog.feed(Duration::from_secs(8));
-                    let mut s = heapless::String::<160>::new();
+                    let mut s = heapless::String::<192>::new();
                     let lux = MILLILUX.load(Relaxed);
-                    let _ = write!(s, "{} s, {}, light sensor {}, {}.{:03} lx, reading {} us, sent {}, refused {}\r\n", Instant::now().as_secs(),
+                    let _ = write!(s, "{} s, {}, light sensor {}, {}.{:03} lx, reading {} us, sent {}, refused {}, beacon failed {}\r\n", Instant::now().as_secs(),
                         ["no label", "waiting for a hub", "connected", "paired"][STATE.load(Relaxed) as usize & 3], if SENSOR.load(Relaxed) { "ok" } else { "missing" },
-                        lux / 1_000, lux % 1_000, TOOK_US.load(Relaxed), SENT.load(Relaxed), REFUSED.load(Relaxed));
+                        lux / 1_000, lux % 1_000, TOOK_US.load(Relaxed), SENT.load(Relaxed), REFUSED.load(Relaxed), NO_BEACON.load(Relaxed));
                     if tx.dtr() { let _ = with_timeout(Duration::from_millis(200), async { for p in s.as_bytes().chunks(63) { if tx.write_packet(p).await.is_err() { break; } } }).await; }
                 }
                 Second(Ok(n)) if buf[..n].starts_with(b"bootsel") => rom_data::reset_to_usb_boot(0, 0),

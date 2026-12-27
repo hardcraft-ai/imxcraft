@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Pairs Bluetooth sensors by the QR code on their label. /etc/default/sensor-link gives the board's camera:
 # CAMERA=/usr/local/bin/camera-stream   (writes 640 x 480 UYVY frames to standard output until stopped)
+# OPTIONS="--nearby -35"   (asks about a sensor that is heard this strongly, dBm: held against the board. Measure it on the board)
 [Unit]
 Description=imxCraft sensor pairing (demo)
 After=bluetooth.service
 ConditionPathExists=/etc/default/sensor-link
 [Service]
 EnvironmentFile=/etc/default/sensor-link
-ExecStart=/usr/local/bin/sensor-link --camera ${CAMERA}
+ExecStart=/usr/local/bin/sensor-link --camera ${CAMERA} $OPTIONS
 Restart=always
 RestartSec=2
 [Install]

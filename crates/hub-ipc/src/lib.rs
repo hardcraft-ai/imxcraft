@@ -193,7 +193,8 @@ pub const HANDOVER: &str = "handover.sock";
 pub const PAIR: &str = "pair.sock";
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
-pub enum PairRequest { Open, Close, /// The button: opens, or closes what is open.
+pub enum PairRequest { Open, Close, /// Yes, the sensor that is held against the hub.
+    Accept, /// The button: opens, or closes what is open; yes to a sensor nearby.
     Toggle, /// The paired sensor is let go.
     Forget, /// An NFC tag was seen: its number in hexadecimal.
     Tag { uid: String } }
@@ -207,10 +208,11 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
     TagUnknown, /// Its number is another one every time.
     TagChanges, /// The tag's sensor is connected already.
     Already, /// The label was shown to another hub, which has the sensor now.
-    Moved }
+    Moved, /// `sensor` is held against the hub: pair it?
+    Near }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32 }
+pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String }
 /// Camera picture for the screen, 24-bit RGB; there only while the camera is on.
 pub const PREVIEW: &str = "/run/imxcraft/preview.rgb";
 pub const PREVIEW_W: usize = 472;
