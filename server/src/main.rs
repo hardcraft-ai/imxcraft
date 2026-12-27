@@ -54,6 +54,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     let (mut to, mut from) = ws.split();
     let (started, mut beat) = (Instant::now(), tokio::time::interval(Duration::from_secs(2)));
     let (mut heard, mut ask) = (Instant::now(), true);
+    let (answer, mut answers) = tokio::sync::mpsc::channel::<String>(8); // about tags, from the database
     let (mut others, mut asked) = (app.between.subscribe(), VecDeque::<Instant>::new());
     loop {
         // the same board has connected again: this is the old connection
@@ -75,6 +76,11 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                                 while asked.front().is_some_and(|t| t.elapsed() > Duration::from_secs(10)) { asked.pop_front(); }
                                 if asked.len() == 20 { continue; }
                                 asked.push_back(Instant::now());
+                                if matches!(h, Handover::TagTie { .. } | Handover::TagFind { .. } | Handover::TagIs { .. }) {
+                                    if let Handover::TagTie { sensor, .. } = &h && tag_is_sound(&h) { book.event("tag", serde_json::json!({ "sensor": sensor })); }
+                                    if let Some(s) = app.store.clone().filter(|_| tag_is_sound(&h)) { tokio::spawn(tag(s, name.clone(), h, answer.clone())); }
+                                    continue;
+                                }
                                 if let Handover::SensorGone { sensor, .. } = &h { book.event("handover", serde_json::json!({ "sensor": sensor })); }
                                 if let Ok(l) = serde_json::to_string(&h) { let _ = app.between.send((name.clone(), l.into())); }
                             }
@@ -102,6 +108,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                     Some(Ok(_)) => {}
                 }
             }
+            Some(a) = answers.recv() => if to.send(Message::Text(a.into())).await.is_err() { break; },
             // a slow board misses old ones, which are of no use any more
             l = others.recv() => if let Ok((who, l)) = l && who != name && to.send(Message::Text(l.as_ref().into())).await.is_err() { break; },
             _ = beat.tick() => {
@@ -113,6 +120,19 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     book.event("disconnected", serde_json::json!({ "after_s": started.elapsed().as_secs() }));
     let mut n = b.now.lock().unwrap();
     if n.connection == me { *n = Now { connection: me, since_ms: wall_ms(), ..Default::default() }; let _ = b.out.send(net(false, None).into()); }
+}
+fn tag_is_sound(h: &Handover) -> bool {
+    let hex = |s: &str, n: std::ops::RangeInclusive<usize>| n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match h { Handover::TagTie { tag, sensor, sealed, .. } => hex(tag, 32..=32) && hex(sensor, 12..=12) && hex(sealed, 80..=300), Handover::TagFind { tag } => hex(tag, 32..=32), _ => false }
+}
+/// Without an answer the board goes by its own file.
+async fn tag(s: store::Store, board: String, h: Handover, answer: tokio::sync::mpsc::Sender<String>) {
+    let r = match h {
+        Handover::TagTie { tag, sensor, at_ms, sealed } => s.tie(&board, &tag, &sensor, at_ms, &sealed).await,
+        Handover::TagFind { tag } => match s.tied(&tag).await { Ok(sealed) => { let _ = answer.try_send(serde_json::to_string(&Handover::TagIs { tag, sealed }).expect("plain data")); Ok(()) } Err(e) => Err(e) },
+        _ => Ok(()),
+    };
+    if let Err(e) = r { eprintln!("tag: {e}"); }
 }
 fn net(online: bool, rtt: Option<f32>) -> String { serde_json::json!({ "t": "net", "online": online, "rtt_ms": rtt }).to_string() }
 

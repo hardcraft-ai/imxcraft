@@ -27,6 +27,10 @@ const MOST: usize = 4;
 /// A tag shown this soon after a label was read is tied to the label's sensor.
 const TEACH: Duration = Duration::from_secs(60);
 const TAGS: &str = "/var/lib/imxcraft/tags.json";
+/// The hubs' common key for sharing ties through the server.
+const TAGS_KEY: &str = "/etc/imxcraft/tags.key";
+/// How long the server is waited for before a tag is taken for what is known here.
+const ASK: Duration = Duration::from_millis(800);
 
 /// The middle of the picture as RGB for the screen. A camera that is mounted turned is the board's command's business.
 fn preview(yuv: &[u8], out: &mut [u8]) {
@@ -229,26 +233,20 @@ fn main() {
     // `new`: the sensor whose label was just shown; the window tells how it goes
     let (mut clients, mut camera, mut sensors, mut new): (Vec<Peer>, Option<Camera>, Vec<Sensor>, Option<Label>) = (vec![], None, vec![], None);
     // `fresh`: whose label was read, and when it was paired
-    let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(TAGS.into()), None::<(Label, Instant)>, false);
+    let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(TAGS.into(), std::fs::read_to_string(TAGS_KEY).ok().as_deref()), None::<(Label, Instant)>, false);
+    let mut asked = None::<(String, Instant)>; // a tag, until the server has told what it stands for
     let (mut state, mut sent, mut until) = (PairState::default(), PairState::default(), Instant::now());
     loop {
         std::thread::sleep(Duration::from_millis(if camera.is_some() { 15 } else { 50 }));
         while let Ok((c, _)) = door.accept() { if clients.len() < 4 && let Ok(mut p) = Peer::new(c) { p.send(&state); clients.push(p); } }
-        let mut found = None;
+        let (mut found, mut shown) = (None, None);
         for r in clients.iter_mut().flat_map(|p| p.receive::<PairRequest>()).collect::<Vec<_>>() {
             if let PairRequest::Tag { uid } = r {
-                let known = tags.find(&uid);
-                let teach = fresh.take_if(|(_, t)| t.elapsed() < TEACH).filter(|(l, _)| known.as_ref() != Some(l));
-                state.open = true;
-                camera = None;
-                until = Instant::now() + Duration::from_secs(4);
-                state.phase = match (teach, known) {
-                    _ if tags::changes(&uid) => PairPhase::TagChanges,
-                    (Some((l, _)), _) => match tags.learn(&uid, &l) { Ok(()) => { eprintln!("{l:?}: a tag stands for it now"); PairPhase::TagTied } Err(e) => { eprintln!("tag: {e}"); PairPhase::TagUnknown } },
-                    (None, Some(l)) if sensors.iter().any(|s| s.label.address == l.address && s.up.load(Relaxed)) => PairPhase::Already,
-                    (None, Some(l)) => { found = Some(l); by_tag = true; PairPhase::Connecting }
-                    (None, None) => PairPhase::TagUnknown,
-                };
+                // a tag that is being tied now needs no asking
+                match tags.ask(&uid).filter(|_| !links.is_empty() && !tags::changes(&uid) && fresh.as_ref().is_none_or(|f| f.1.elapsed() >= TEACH)) {
+                    Some(q) => { links.iter_mut().for_each(|p| p.send(&q)); asked = Some((uid, Instant::now())); }
+                    None => shown = Some(uid),
+                }
                 continue;
             }
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
@@ -265,6 +263,11 @@ fn main() {
         while let Ok((c, _)) = other_hubs.accept() { if links.len() < 2 { links.extend(Peer::new(c)); } }
         for m in links.iter_mut().flat_map(|p| p.receive::<Handover>()).collect::<Vec<_>>() {
             let held: Vec<_> = sensors.iter().filter(|s| s.held.load(Relaxed)).map(|s| s.label.clone()).collect();
+            if let (Handover::TagIs { tag, sealed }, Some((uid, _))) = (&m, &asked) && let Some(ours) = tags.heard(uid, tag, sealed.as_deref()) {
+                if let Some(t) = ours { links.iter_mut().for_each(|p| p.send(&t)); }
+                shown = asked.take().map(|a| a.0);
+                continue;
+            }
             let (answer, gone) = desk.hear(&m, &held, random());
             if let Some(i) = gone.and_then(|a| sensors.iter().position(|s| s.label.address == a)) {
                 let s = sensors.remove(i);
@@ -278,6 +281,21 @@ fn main() {
             if let Some(a) = answer { links.iter_mut().for_each(|p| p.send(&a)); }
         }
         links.retain(|p| p.open);
+        if let Some(a) = asked.take_if(|a| a.1.elapsed() > ASK) { eprintln!("tag: no answer from the server"); shown = Some(a.0); }
+        if let Some(uid) = shown {
+            let known = tags.find(&uid);
+            let teach = fresh.take_if(|(_, t)| t.elapsed() < TEACH).filter(|(l, _)| known.as_ref() != Some(l));
+            state.open = true;
+            camera = None;
+            until = Instant::now() + Duration::from_secs(4);
+            state.phase = match (teach, known) {
+                _ if tags::changes(&uid) => PairPhase::TagChanges,
+                (Some((l, _)), _) => match tags.learn(&uid, &l) { Ok(()) => { eprintln!("{l:?}: a tag stands for it now"); if let Some(t) = tags.tie(&uid) { links.iter_mut().for_each(|p| p.send(&t)); } PairPhase::TagTied } Err(e) => { eprintln!("tag: {e}"); PairPhase::TagUnknown } },
+                (None, Some(l)) if sensors.iter().any(|s| s.label.address == l.address && s.up.load(Relaxed)) => { if let Some(t) = tags.tie(&uid) { links.iter_mut().for_each(|p| p.send(&t)); } PairPhase::Already }
+                (None, Some(l)) => { found = Some(l); by_tag = true; PairPhase::Connecting }
+                (None, None) => PairPhase::TagUnknown,
+            };
+        }
         let mut ended = false;
         if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => { found = Some(l); by_tag = false; } None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }

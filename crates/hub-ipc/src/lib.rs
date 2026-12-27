@@ -181,6 +181,10 @@ pub enum Handover {
     SensorHeld { sensor: String, asker: String, holder: String },
     SensorRelease { sensor: String, asker: String, holder: String, proof: String },
     SensorGone { sensor: String, asker: String },
+    /// Hub to server: this tag stands for this sensor. `tag` is not the tag's number, and `sealed` only the hubs can open.
+    TagTie { tag: String, sensor: String, at_ms: u64, sealed: String }, TagFind { tag: String },
+    /// The server's answer; without a tie `sealed` is missing.
+    TagIs { tag: String, sealed: Option<String> },
 }
 /// Socket of `sensor-link`, in [`DIR`], for `hub-link` only.
 pub const HANDOVER: &str = "handover.sock";
