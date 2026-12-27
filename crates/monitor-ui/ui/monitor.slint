@@ -143,6 +143,7 @@ export component Monitor inherits Window {
                     : root.pair-phase == "other_code" ? (Tr.fi ? "Tämä ei ole anturin koodi" : "This is not a sensor's code")
                     : root.pair-phase == "connecting" ? (Tr.fi ? "Anturi tunnistettu, yhdistetään…" : "Sensor known, connecting…")
                     : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
+                    : root.pair-phase == "moved" ? (Tr.fi ? "Anturi siirtyi toiseen laitteeseen" : "The sensor moved to another hub")
                     : root.pair-phase == "already" ? (Tr.fi ? "✓ Kortin anturi on jo yhteydessä" : "✓ The tag's sensor is connected already")
                     : root.pair-phase == "tag_tied" ? (Tr.fi ? "✓ Kortti liitetty tähän anturiin" : "✓ The tag stands for this sensor now")
                     : root.pair-phase == "tag_unknown" ? (Tr.fi ? "Vieras kortti. Näytä ensin anturin QR-koodi, sitten kortti" : "Unknown tag. Show the sensor's QR code first, then the tag")

@@ -90,6 +90,8 @@ impl Engine {
             // an older value never replaces a newer one
             Input::Metric(m) => if self.values.get(&m.param).is_none_or(|o| m.at >= o.at) { self.values.insert(m.param, *m); },
             Input::Link(up) => self.link = *up,
+            // an alarm that was on stays until a person has seen it (ALM-12)
+            Input::Gone(p) => { self.values.remove(p); }
             Input::Wave(_) => {}
         }
     }

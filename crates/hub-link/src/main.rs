@@ -1,24 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! hub-link – passes hubd's `view.sock` on over a WebSocket, line by line as it comes. IMX_URL is the server, for example
-//! wss://example.org/ingest, and IMX_TOKEN this board's own secret there. Nothing that the server sends is acted on.
+//! wss://example.org/ingest, and IMX_TOKEN this board's own secret there. What the server sends is not acted on here: short lines go
+//! to sensor-link's `handover.sock`, which believes them only with a proof made from the sensor's label.
 //! What is measured while the network is away is not sent afterwards: the screen on the board is the one that counts.
-use std::{io::{ErrorKind, Read}, net::TcpStream, os::{fd::{AsRawFd, RawFd}, unix::net::UnixStream}, time::{Duration, Instant}};
+use std::{io::{ErrorKind, Read, Write}, net::TcpStream, os::{fd::{AsRawFd, RawFd}, unix::net::UnixStream}, time::{Duration, Instant}};
 use tungstenite::{Error, Message, WebSocket, client::IntoClientRequest, protocol::WebSocketConfig, stream::MaybeTlsStream};
 
 /// More than this waiting in a slow network: messages are left out instead of coming late.
 const WAITING: usize = 48 * 1024;
 const VIEW: &str = "/run/imxcraft/view.sock";
+/// There while sensor-link runs.
+const HANDOVER: &str = "/run/imxcraft/handover.sock";
+const LONGEST: usize = 512;
 
 fn tcp(s: &MaybeTlsStream<TcpStream>) -> &TcpStream { match s { MaybeTlsStream::Plain(t) => t, MaybeTlsStream::Rustls(t) => &t.sock, _ => unreachable!("no other TLS is built in") } }
-fn ready(fds: [(RawFd, i16); 2], ms: i32) -> [bool; 2] {
+/// A negative descriptor is never ready.
+fn ready(fds: [(RawFd, i16); 3], ms: i32) -> [bool; 3] {
     let mut p = fds.map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
-    unsafe { libc::poll(p.as_mut_ptr(), 2, ms) };
+    unsafe { libc::poll(p.as_mut_ptr(), 3, ms) };
     p.map(|p| p.revents != 0)
 }
 fn again(e: Error) -> Result<(), Error> { match e { Error::Io(e) if e.kind() == ErrorKind::WouldBlock => Ok(()), e => Err(e) } }
 
 struct Lines { from: UnixStream, buf: Vec<u8> }
 impl Lines {
+    fn open(path: &str) -> std::io::Result<Lines> { let from = UnixStream::connect(path)?; from.set_nonblocking(true)?; Ok(Lines { from, buf: vec![] }) }
     /// Whole lines that have come; `Err` when hubd is gone.
     fn take(&mut self) -> std::io::Result<Vec<String>> {
         let mut b = [0; 16384];
@@ -31,19 +37,26 @@ impl Lines {
 }
 
 fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std::error::Error>> {
-    let from = UnixStream::connect(VIEW)?;
-    from.set_nonblocking(true)?;
-    let (hub, net) = (from.as_raw_fd(), tcp(ws.get_ref()).as_raw_fd());
-    let mut lines = Lines { from, buf: vec![] };
+    let mut lines = Lines::open(VIEW)?;
+    let (hub, net) = (lines.from.as_raw_fd(), tcp(ws.get_ref()).as_raw_fd());
+    let (mut aside, mut tried) = (Lines::open(HANDOVER).ok(), Instant::now());
     let (mut heard, mut left_out, mut waiting) = (Instant::now(), 0u32, false);
     loop {
-        let [from_hub, _] = ready([(hub, libc::POLLIN), (net, libc::POLLIN | if waiting { libc::POLLOUT } else { 0 })], 1_000);
+        if aside.is_none() && tried.elapsed() > Duration::from_secs(2) { (aside, tried) = (Lines::open(HANDOVER).ok(), Instant::now()); }
+        let [from_hub, _, from_aside] = ready([(hub, libc::POLLIN), (net, libc::POLLIN | if waiting { libc::POLLOUT } else { 0 }), (aside.as_ref().map_or(-1, |a| a.from.as_raw_fd()), libc::POLLIN)], 1_000);
+        if from_aside && let Some(a) = &mut aside { match a.take() {
+            Ok(all) => for l in all.into_iter().filter(|l| l.len() <= LONGEST) { match ws.write(Message::text(l)) { Ok(()) | Err(Error::WriteBufferFull(_)) => {} Err(e) => again(e)? } },
+            Err(_) => aside = None,
+        } }
         if from_hub { for l in lines.take()? {
             match ws.write(Message::text(l)) { Ok(()) => {} Err(Error::WriteBufferFull(_)) => left_out += 1, Err(e) => again(e)? }
         } }
         waiting = match ws.flush() { Ok(()) => false, Err(e) => { again(e)?; true } };
         // pings are answered by reading; the server sends one every other second
-        loop { match ws.read() { Ok(Message::Close(_)) => return Err("closed by the server".into()), Ok(_) => heard = Instant::now(), Err(e) => { again(e)?; break } } }
+        loop { match ws.read() { Ok(Message::Close(_)) => return Err("closed by the server".into()), Ok(m) => {
+            heard = Instant::now();
+            if let (Message::Text(t), Some(a)) = (&m, &mut aside) && t.len() <= LONGEST && !t.contains('\n') && a.from.write_all(format!("{t}\n").as_bytes()).is_err() { aside = None; }
+        } Err(e) => { again(e)?; break } } }
         if left_out > 0 && !waiting { eprintln!("slow network: {} messages left out", std::mem::take(&mut left_out)); }
         if heard.elapsed() > Duration::from_secs(8) { return Err("the server is silent".into()); }
     }

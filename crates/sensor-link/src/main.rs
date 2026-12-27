@@ -8,10 +8,11 @@
 //! COMMAND is the board's own: it writes 640 x 480 UYVY frames to its standard output until it is stopped.
 mod agent;
 mod att;
+mod handover;
 mod level;
 mod tags;
 use att::{Link, Refusal};
-use hub_ipc::{DIR, FromSource, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
+use hub_ipc::{DIR, FromSource, HANDOVER, Handover, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
 use sensor_proto::{Label, Message, Session, Validity};
 use std::{io::Read, os::unix::{fs::PermissionsExt, net::UnixListener, process::CommandExt}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc}, time::{Duration, Instant}};
 
@@ -98,12 +99,16 @@ fn for_hub(seq: u32, age_ms: u16, m: &Message) -> FromSource {
 
 enum Event { Paired, Refused, NotFound, GivenUp }
 /// One paired sensor, kept until dropped: a link that breaks is made again with the same label, for `search` at most.
-struct Sensor { label: Label, stop: Arc<AtomicBool>, up: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
+struct Sensor { label: Label, stop: Arc<AtomicBool>, up: Arc<AtomicBool>, /// Has been paired here, and is ours until let go.
+    held: Arc<AtomicBool>, moved: Arc<AtomicBool>, /// Let go so that another hub may have it at once.
+    free: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
 impl Sensor {
     fn start(label: Label, agent: Arc<agent::Keeper>, search: Duration) -> Sensor {
         let (stop, (tell, events)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
         let (over, l) = (stop.clone(), label.clone());
         let on = Arc::new(AtomicBool::new(false)); let up_now = on.clone();
+        let (held, moved) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))); let (ours, went) = (held.clone(), moved.clone());
+        let free = Arc::new(AtomicBool::new(false)); let freed = free.clone();
         std::thread::spawn(move || {
             let (label, mut hub, mut known, mut heard) = (l, None::<Peer>, false, Instant::now());
             let name = label.address.map(|b| format!("{b:02X}")).join(":");
@@ -113,9 +118,9 @@ impl Sensor {
                 let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 let left = if known { search.saturating_sub(heard.elapsed()) } else { LIMIT };
                 let mut up = false;
-                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; on.store(true, Relaxed); let _ = tell.send(Event::Paired); });
+                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; on.store(true, Relaxed); ours.store(true, Relaxed); let _ = tell.send(Event::Paired); });
                 on.store(false, Relaxed);
-                if over.load(Relaxed) { break; }
+                if over.load(Relaxed) { if went.load(Relaxed) && let Some(h) = &mut hub { h.send(&FromSource::LetGo); } break; }
                 eprintln!("{label:?}: {}", match &r { Ok(()) => "silent".into(), Err(e) => e.to_string() });
                 if up { known = true; heard = Instant::now(); }
                 if let Some(h) = &mut hub { h.send(&FromSource::Link { up: false }); }
@@ -128,8 +133,10 @@ impl Sensor {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            // the kernel would keep the link for two seconds more, and the sensor would not know that it is free
+            if freed.load(Relaxed) { let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
         });
-        Sensor { label, stop, up: up_now, events }
+        Sensor { label, stop, up: up_now, held, moved, free, events }
     }
 }
 impl Drop for Sensor { fn drop(&mut self) { self.stop.store(true, Relaxed); } }
@@ -206,6 +213,12 @@ fn main() {
     let door = UnixListener::bind(&path).expect(PAIR);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap(); // the person at the device, not an agent
     door.set_nonblocking(true).unwrap();
+    let aside = format!("{DIR}/{HANDOVER}");
+    let _ = std::fs::remove_file(&aside);
+    let other_hubs = UnixListener::bind(&aside).expect(HANDOVER);
+    std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600)).unwrap();
+    other_hubs.set_nonblocking(true).unwrap();
+    let (mut desk, mut links) = (handover::Desk::default(), Vec::<Peer>::new());
     let count = Arc::new(AtomicU32::new(0));
     let agent = Arc::new(agent::Keeper::new());
     // `new`: the sensor whose label was just shown; the window tells how it goes
@@ -234,7 +247,7 @@ fn main() {
                 continue;
             }
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
-            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
+            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { s.free.store(true, Relaxed); agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
             else if camera.is_none() {
@@ -244,6 +257,22 @@ fn main() {
                 if camera.is_none() { state.phase = PairPhase::NoCamera; }
             }
         }
+        while let Ok((c, _)) = other_hubs.accept() { if links.len() < 2 { links.extend(Peer::new(c)); } }
+        for m in links.iter_mut().flat_map(|p| p.receive::<Handover>()).collect::<Vec<_>>() {
+            let held: Vec<_> = sensors.iter().filter(|s| s.held.load(Relaxed)).map(|s| s.label.clone()).collect();
+            let (answer, gone) = desk.hear(&m, &held, random());
+            if let Some(i) = gone.and_then(|a| sensors.iter().position(|s| s.label.address == a)) {
+                let s = sensors.remove(i);
+                eprintln!("{:?}: handed over to another hub", s.label);
+                s.free.store(true, Relaxed);
+                s.moved.store(true, Relaxed); // before it is dropped, which stops it
+                agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":"));
+                state.paired = sensors.iter().any(|s| s.held.load(Relaxed));
+                if !state.open { state.open = true; state.phase = PairPhase::Moved; until = Instant::now() + Duration::from_secs(6); }
+            }
+            if let Some(a) = answer { links.iter_mut().for_each(|p| p.send(&a)); }
+        }
+        links.retain(|p| p.open);
         let mut ended = false;
         if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => { found = Some(l); by_tag = false; } None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }
@@ -251,7 +280,7 @@ fn main() {
             camera = None;
             sensors.retain(|s| s.label.address != l.address);
             if sensors.len() == MOST { state.phase = PairPhase::Full; until = Instant::now() + Duration::from_secs(5); }
-            else { state.phase = PairPhase::Connecting; new = Some(l.clone()); sensors.push(Sensor::start(l, agent.clone(), search)); until = Instant::now() + Duration::from_secs(30); }
+            else { state.phase = PairPhase::Connecting; new = Some(l.clone()); let m = desk.ask(&l, random()); links.iter_mut().for_each(|p| p.send(&m)); sensors.push(Sensor::start(l, agent.clone(), search)); until = Instant::now() + Duration::from_secs(30); }
         }
         sensors.retain(|s| s.events.try_iter().all(|e| {
             let shown = new.as_ref().is_some_and(|n| n.address == s.label.address) && state.phase == PairPhase::Connecting;

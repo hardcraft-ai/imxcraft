@@ -47,6 +47,15 @@ impl Label {
         s
     }
 }
+impl Label {
+    /// Shows a hub that has the sensor that the asking one has its label. Both numbers are random and used once.
+    pub fn handover(&self, asker: &[u8; 16], holder: &[u8; 16]) -> [u8; 16] {
+        mac(&self.key, &[b"handover", &self.address, asker, holder]).finalize().into_bytes()[..16].try_into().expect("16 bytes")
+    }
+    pub fn is_handover(&self, asker: &[u8; 16], holder: &[u8; 16], proof: &[u8; 16]) -> bool {
+        mac(&self.key, &[b"handover", &self.address, asker, holder]).verify_truncated_left(proof).is_ok()
+    }
+}
 fn hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != 2 * N { return None; }

@@ -31,6 +31,8 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 }
 fn prio(p: Priority) -> String { match p { Priority::High => "high", Priority::Medium => "medium", Priority::Low => "low" }.into() }
 
+/// Older than this when it comes, a value is told to the views by itself: the state, once a second there, would miss it.
+const LATE_MS: u64 = 1_000;
 /// The simulator is known by type: only it has scenarios, so nothing can start one on live data (AI-04).
 enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool, profile: Arc<Profile> } }
 impl Feed {
@@ -40,8 +42,9 @@ impl Feed {
     /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
     fn arrived(&mut self, now: u64) -> bool {
         let Feed::Auto { adapter, live: live @ false, .. } = self else { return false };
-        adapter.poll(now); // says hello first; measurements that came with it are measured again in a moment
+        let first = adapter.poll(now);
         *live = adapter.ready();
+        if *live { adapter.hold(first); }
         *live
     }
     fn simulator(&mut self) -> bool {
@@ -166,11 +169,18 @@ fn main() {
         let mut other = feed.arrived(now);
         for i in feed.a().poll(now) {
             engine.input(&i);
+            if let Input::Metric(m) = &i && m.source == Source::Live && now - m.at.min(now) > LATE_MS {
+                let status = match m.validity { Validity::Valid => "valid", Validity::Questionable => "questionable", Validity::Invalid => "invalid", Validity::SensorOff => "sensor_off" };
+                let p = FromHub::Past { name: f.quantity(m.param).name.clone(), at_ms: m.at, value: Some(m.value).filter(|v| v.is_finite()), status: status.into() };
+                views.iter_mut().for_each(|v| v.send(&p));
+            }
             if let Input::Wave(w) = i {
                 let m = FromHub::Wave { kind: f.traces[w.kind.0 as usize].kind.clone(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
                 uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             }
         }
+        // the last sensor went to another hub: as when the person lets it go here
+        if let Feed::Auto { adapter, live: true, .. } = &mut feed && adapter.emptied() { other |= feed.simulator(); }
         // the person at the device
         let mut shot_done = false;
         for p in &mut uis { for m in p.receive::<ToHub>() {

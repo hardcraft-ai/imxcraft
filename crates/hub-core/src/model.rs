@@ -62,7 +62,8 @@ pub struct WaveChunk { pub kind: WaveKind, pub start: Ms, pub period_us: u32, pu
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input { Metric(Metric), Wave(WaveChunk), /// Radio link between sensors and hub (ALM-27).
-    Link(bool) }
+    Link(bool), /// The quantity is no longer measured, on purpose: its sensor was handed over.
+    Gone(Param) }
 
 /// A source of data: simulator, recording or radio module (HAL-01). Swapping one is configuration, not code.
 pub trait Adapter {

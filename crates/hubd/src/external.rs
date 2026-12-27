@@ -9,17 +9,24 @@ pub const MOST: usize = 4;
 /// An adapter that has gone is waited for this long; after that a new sensor takes its place.
 const WAIT_MS: Ms = 180_000;
 
-struct One { peer: Option<Peer>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, down: Ms, last: HashMap<u8, (u32, Ms)>, heard: Option<(Ms, hub_ipc::Sensor)> }
+struct One { peer: Option<Peer>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, let_go: bool, down: Ms, last: HashMap<u8, (u32, Ms)>, heard: Option<(Ms, hub_ipc::Sensor)> }
 pub struct External {
     profile: Arc<Profile>, listener: UnixListener, all: Vec<One>, link: bool,
     /// Which sensor a measurement or a trace is taken from: the first that gives it, until its link breaks.
     giver: HashMap<String, Option<String>>,
     /// Quantities that two sensors may measure at a time, at two places. Each sensor keeps its number until it is let go: the values of two places are never mixed.
     pairs: HashMap<Param, Pair>,
+    /// The last sensor was handed over.
+    emptied: bool,
+    held: Vec<Input>,
 }
 type Pair = [Option<Option<String>>; 2];
 impl External {
-    pub fn new(listener: UnixListener, profile: Arc<Profile>) -> Self { External { profile, listener, all: vec![], link: true, giver: HashMap::new(), pairs: HashMap::new() } }
+    pub fn new(listener: UnixListener, profile: Arc<Profile>) -> Self { External { profile, listener, all: vec![], link: true, giver: HashMap::new(), pairs: HashMap::new(), emptied: false, held: vec![] } }
+    /// Gives these again at the next poll: what a new sensor said first, before the screen knew of the new source.
+    pub fn hold(&mut self, i: Vec<Input>) { self.held = i; }
+    /// True once, when the last sensor has been handed over.
+    pub fn emptied(&mut self) -> bool { std::mem::take(&mut self.emptied) }
     /// An adapter has said hello and is still there.
     pub fn ready(&self) -> bool { self.all.iter().any(|o| o.greeted && o.peer.is_some()) }
     /// A level that nobody has told for ten seconds is not known.
@@ -29,7 +36,7 @@ impl External {
             Some(hub_ipc::Sensor { dbm: s.dbm.filter(|_| o.link && now - at < 10_000), link: o.link, given_up: o.given_up, ..s })
         }).collect()
     }
-    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.pairs.clear(); self.link = true; }
+    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.pairs.clear(); self.held.clear(); self.link = true; }
 }
 /// May `id` give `what`? A sensor that is silent loses its place to another one.
 fn gives(giver: &mut HashMap<String, Option<String>>, silent: &[Option<String>], what: &str, id: &Option<String>) -> bool {
@@ -46,9 +53,9 @@ impl Adapter for External {
     fn source(&self) -> Source { Source::Live }
     fn version(&self) -> String { self.all.iter().find(|o| o.greeted).map_or("no adapter".into(), |o| o.version.clone()) }
     fn poll(&mut self, now: Ms) -> Vec<Input> {
-        let mut out = vec![];
+        let mut out = std::mem::take(&mut self.held);
         while let Ok((s, _)) = self.listener.accept() {
-            if let Ok(p) = Peer::new(s) && self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, down: now, last: HashMap::new(), heard: None }); }
+            if let Ok(p) = Peer::new(s) && self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, let_go: false, down: now, last: HashMap::new(), heard: None }); }
         }
         let mut came = vec![];
         let silent: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.link).map(|o| o.id.clone()).collect();
@@ -67,6 +74,7 @@ impl Adapter for External {
                     _ if !o.greeted => { p.send(&FromHub::Refused { why: "say hello first".into() }); p.open = false; }
                     FromSource::Link { up } => { if o.link && !up { o.down = now; } o.link = up; o.given_up &= !up; }
                     FromSource::GivenUp => { if o.link { o.down = now; } o.link = false; o.given_up = true; }
+                    FromSource::LetGo => o.let_go = true,
                     FromSource::Sensor(s) => o.heard = Some((now, s)),
                     FromSource::Metric { name, value, validity, age_ms } => {
                         // which of two sensors of the same quantity it is, the hub decides
@@ -89,6 +97,14 @@ impl Adapter for External {
             }
             if !p.open { o.peer = None; if o.link { o.down = now; } o.link = false; }
         }
+        for id in self.all.iter().filter(|o| o.let_go).map(|o| o.id.clone()).collect::<Vec<_>>() {
+            let profile = &self.profile;
+            self.giver.retain(|what, g| *g != id || { out.extend(profile.told(what).map(Input::Gone)); false });
+            for (p, pair) in &mut self.pairs { for (i, s) in pair.iter_mut().enumerate() { if s.as_ref() == Some(&id) { *s = None; out.extend(if i == 0 { Some(*p) } else { profile.second(*p) }.map(Input::Gone)); } } }
+        }
+        let before = self.all.len();
+        self.all.retain(|o| !o.let_go);
+        self.emptied |= self.all.len() < before && !self.all.iter().any(|o| o.greeted);
         // the person has brought a sensor: it takes the place of its own earlier connection and of those that were given up
         if !came.is_empty() {
             let new: Vec<_> = came.iter().map(|i| self.all[*i].id.clone()).collect();
@@ -156,6 +172,18 @@ mod tests {
         let mut d = r.sensor("D"); says_soil(&mut d, 99); says_soil(&mut b, 91);
         assert_eq!(got(&mut r), [(SOIL2, 91), (SOIL, 99)]);
         says(&mut d, &AIR.replace("AIR", "SOIL 2")); assert!(got(&mut r).is_empty());
+    }
+    #[test] fn a_sensor_that_is_handed_over_leaves_quietly() {
+        let mut r = Rig::new("moved"); let (mut a, mut b) = (r.sensor("A"), r.sensor("B")); r.poll(20);
+        says(&mut a, AIR); says(&mut b, &AIR.replace("AIR", "SOIL")); r.poll(20);
+        says(&mut a, r#"{"t":"let_go"}"#); drop(a); r.now += 20;
+        // no broken link, and what it measured is not measured any more
+        let got = r.x.poll(r.now);
+        assert!(matches!(got[..], [Input::Gone(Param(0))]), "{got:?}");
+        assert_eq!((r.seen(), r.x.emptied()), (vec![("B".into(), true, false)], false));
+        says(&mut b, &AIR.replace("70", "90")); assert_eq!(r.poll(20).0, [90.0]);
+        says(&mut b, r#"{"t":"let_go"}"#); r.poll(20);
+        assert_eq!((r.x.emptied(), r.x.emptied()), (true, false));
     }
     #[test] fn two_of_a_kind_that_start_at_the_same_moment_get_a_number_each() {
         let mut r = Rig::new("both"); let (mut a, mut b) = (r.sensor("A"), r.sensor("B"));

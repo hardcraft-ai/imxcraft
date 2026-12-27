@@ -12,7 +12,7 @@ mod si1151;
 
 use core::fmt::Write as _;
 use embassy_executor::Spawner;
-use embassy_futures::{join::join, select::{Either3::{First, Second, Third}, select, select3}};
+use embassy_futures::{join::join, select::{Either, Either3::{First, Second, Third}, select, select3}};
 use embassy_rp::{bind_interrupts, clocks::RoscRng, dma, gpio::{Level, Output}, i2c, peripherals::{DMA_CH0, PIO0, USB}, pio, rom_data, usb, watchdog::Watchdog};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::Channel};
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
@@ -33,8 +33,11 @@ const WAVE_US: u32 = 20_000;
 const PACKET: usize = 4; // samples: a packet every 80 ms, a compromise between delay and radio time
 const _: () = assert!(PACKET <= SAMPLES);
 
-/// Measured, not yet sent. When the radio falls behind, the newest is dropped and the hub sees a gap.
-static OUT: Channel<M, (Instant, Message), 8> = Channel::new();
+/// Measured, not yet sent: some six seconds. A hub that takes over gets what was measured while no hub was there, with its real age.
+static OUT: Channel<M, (Instant, Message), 96> = Channel::new();
+const OLDEST: Duration = Duration::from_secs(6);
+/// With a hub there, what is older than this is left out: the screen must not fall behind.
+const LATE: Duration = Duration::from_millis(600);
 /// 0 no label, 1 waiting, 2 connected, 3 paired
 static STATE: AtomicU8 = AtomicU8::new(0);
 static SENSOR: AtomicBool = AtomicBool::new(false);
@@ -82,7 +85,8 @@ impl Scale {
 
 #[embassy_executor::task]
 async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, i2c::Blocking>) -> ! {
-    let send = |at, m| { let _ = OUT.try_send((at, m)); };
+    // the oldest gives way
+    let send = |at, m| { if OUT.is_full() { let _ = OUT.try_receive(); } let _ = OUT.try_send((at, m)); };
     let mut n = 0u32;
     loop {
         let mut part = match si1151::Si1151::new(bus).await {
@@ -171,8 +175,8 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
             // a hub that does not prove itself in time does not keep the sensor from another
             if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
                 STATE.store(3, Relaxed);
-                OUT.clear();
-                select(events(&conn), give(&server, &conn, session)).await;
+                // the hub has gone: at once to be found again
+                if let Either::First(()) = select(events(&conn), give(&server, &conn, session)).await { continue; }
             } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&conn)).await; } // the refusal goes out first
             conn.raw().disconnect();
             let _ = with_timeout(Duration::from_secs(2), events(&conn)).await;
@@ -214,8 +218,12 @@ async fn events(conn: &GattConnection<'_, '_, DefaultPacketPool>) {
     }
 }
 async fn give(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, mut session: Session) {
+    let mut behind = true; // until what had waited has been sent
     loop {
         let (at, m) = OUT.receive().await;
+        let age = at.elapsed();
+        behind &= age > Duration::from_millis(150);
+        if age > if behind { OLDEST } else { LATE } { continue; }
         let packet = session.seal(&m, at.elapsed().as_millis().min(u16::MAX as u64) as u16);
         if server.hub.data.notify(conn, &packet).await.is_err() { return; }
         SENT.fetch_add(1, Relaxed);

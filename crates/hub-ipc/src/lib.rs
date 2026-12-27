@@ -23,6 +23,8 @@ pub enum FromHub {
     State(State),
     /// Samples 0..1000. A jump in `seq` is a gap.
     Wave { kind: String, start_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
+    /// Only to `view.sock`: a value that came late, for example one measured while the sensor changed hubs. Never on a screen.
+    Past { name: String, at_ms: u64, value: Option<f32>, status: String },
     Refused { why: String },
     /// An agent's request was carried out.
     Done { id: Option<u32> },
@@ -164,9 +166,24 @@ pub enum FromSource {
     Link { up: bool },
     /// The sensor is no longer looked for. The alarm stays until the person pairs a sensor or lets this one go.
     GivenUp,
+    /// The sensor was handed over to another hub on purpose: nothing of it stays here, and its silence is no alarm.
+    LetGo,
     /// How the sensor is heard, every few seconds.
     Sensor(Sensor),
 }
+
+/// Between the `sensor-link` programs of two hubs, through `hub-link` and the server: see `sensor-link`'s `handover.rs`.
+/// Addresses, numbers and proofs in hexadecimal.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Handover {
+    SensorAsk { sensor: String, asker: String },
+    SensorHeld { sensor: String, asker: String, holder: String },
+    SensorRelease { sensor: String, asker: String, holder: String, proof: String },
+    SensorGone { sensor: String, asker: String },
+}
+/// Socket of `sensor-link`, in [`DIR`], for `hub-link` only.
+pub const HANDOVER: &str = "handover.sock";
 
 /// Socket of `sensor-link`, in [`DIR`]: only the screen and the board's button may use it, never an agent.
 pub const PAIR: &str = "pair.sock";
@@ -185,7 +202,8 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
     TagTied, /// Not tied to any sensor.
     TagUnknown, /// Its number is another one every time.
     TagChanges, /// The tag's sensor is connected already.
-    Already }
+    Already, /// The label was shown to another hub, which has the sensor now.
+    Moved }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32 }
