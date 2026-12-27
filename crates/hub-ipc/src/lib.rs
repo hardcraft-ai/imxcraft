@@ -146,13 +146,18 @@ pub const PAIR: &str = "pair.sock";
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum PairRequest { Open, Close, /// The button: opens, or closes what is open.
     Toggle, /// The paired sensor is let go.
-    Forget }
+    Forget, /// An NFC tag was seen: its number in hexadecimal.
+    Tag { uid: String } }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
     OtherCode, Connecting, Paired, /// The sensor does not know the label's key.
     Refused, NotFound, NoCamera, /// Another sensor does not fit.
-    Full }
+    Full, /// The tag just shown stands for the sensor from now on.
+    TagTied, /// Not tied to any sensor.
+    TagUnknown, /// Its number is another one every time.
+    TagChanges, /// The tag's sensor is connected already.
+    Already }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32 }

@@ -157,8 +157,12 @@ export component Monitor inherits Window {
             Text { x: 8px; width: 450px; height: 100%; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; font-size: 26px; font-weight: 700; color: Ink.text;
                 text: root.pair-phase == "looking" ? (Tr.fi ? "Näytä anturin QR-koodi kameralle" : "Show the sensor's QR code to the camera")
                     : root.pair-phase == "other_code" ? (Tr.fi ? "Tämä ei ole anturin koodi" : "This is not a sensor's code")
-                    : root.pair-phase == "connecting" ? (Tr.fi ? "Koodi luettu, yhdistetään…" : "Code read, connecting…")
+                    : root.pair-phase == "connecting" ? (Tr.fi ? "Anturi tunnistettu, yhdistetään…" : "Sensor known, connecting…")
                     : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
+                    : root.pair-phase == "already" ? (Tr.fi ? "✓ Kortin anturi on jo yhteydessä" : "✓ The tag's sensor is connected already")
+                    : root.pair-phase == "tag_tied" ? (Tr.fi ? "✓ Kortti liitetty tähän anturiin" : "✓ The tag stands for this sensor now")
+                    : root.pair-phase == "tag_unknown" ? (Tr.fi ? "Vieras kortti. Näytä ensin anturin QR-koodi, sitten kortti" : "Unknown tag. Show the sensor's QR code first, then the tag")
+                    : root.pair-phase == "tag_changes" ? (Tr.fi ? "Tämän kortin numero vaihtuu, sitä ei voi liittää" : "This tag's number changes, it cannot be used")
                     : root.pair-phase == "refused" ? (Tr.fi ? "Anturi ei hyväksynyt koodia" : "The sensor did not accept the code")
                     : root.pair-phase == "full" ? (Tr.fi ? "Neljä anturia on jo käytössä" : "Four sensors are already in use")
                     : root.pair-phase == "not_found" ? (Tr.fi ? "Anturi ei vastaa. Onko siinä virta?" : "The sensor does not answer. Is it on?")

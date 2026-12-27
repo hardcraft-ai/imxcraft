@@ -2,12 +2,14 @@
 //! sensor-link --camera COMMAND
 //! A person asks for a new sensor on the screen or with the board's button; the camera is on until the QR code of a
 //! sensor's label is read, or a minute has passed. The sensor is then paired and its measurements go to hubd.
-//! The label's key is only in this program's memory: after a restart the label is shown again.
+//! The label's key is only in this program's memory: after a restart the label is shown again. The exception is a label that an NFC
+//! tag stands for (`tags.rs`): that one is on the disk, and showing the tag pairs its sensor without the camera.
 //!
 //! COMMAND is the board's own: it writes 640 x 480 UYVY frames to its standard output until it is stopped.
 mod agent;
 mod att;
 mod level;
+mod tags;
 use att::{Link, Refusal};
 use hub_ipc::{DIR, FromSource, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
 use sensor_proto::{Label, Message, Quantity, Session, Trace, Validity};
@@ -21,6 +23,9 @@ const LOOK: Duration = Duration::from_secs(60);
 const LIMIT: Duration = Duration::from_secs(15);
 /// As many as hubd takes.
 const MOST: usize = 4;
+/// A tag shown this soon after a label was read is tied to the label's sensor.
+const TEACH: Duration = Duration::from_secs(60);
+const TAGS: &str = "/var/lib/imxcraft/tags.json";
 
 /// The middle of the picture as RGB for the screen. A camera that is mounted turned is the board's command's business.
 fn preview(yuv: &[u8], out: &mut [u8]) {
@@ -93,11 +98,12 @@ fn for_hub(seq: u32, age_ms: u16, m: &Message) -> FromSource {
 
 enum Event { Paired, Refused, NotFound, GivenUp }
 /// One paired sensor, kept until dropped: a link that breaks is made again with the same label, for `search` at most.
-struct Sensor { label: Label, stop: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
+struct Sensor { label: Label, stop: Arc<AtomicBool>, up: Arc<AtomicBool>, events: mpsc::Receiver<Event> }
 impl Sensor {
     fn start(label: Label, agent: Arc<agent::Keeper>, search: Duration) -> Sensor {
         let (stop, (tell, events)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
         let (over, l) = (stop.clone(), label.clone());
+        let on = Arc::new(AtomicBool::new(false)); let up_now = on.clone();
         std::thread::spawn(move || {
             let (label, mut hub, mut known, mut heard) = (l, None::<Peer>, false, Instant::now());
             let name = label.address.map(|b| format!("{b:02X}")).join(":");
@@ -107,7 +113,8 @@ impl Sensor {
                 let _ = Command::new("bluetoothctl").args(["remove", &name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
                 let left = if known { search.saturating_sub(heard.elapsed()) } else { LIMIT };
                 let mut up = false;
-                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; let _ = tell.send(Event::Paired); });
+                let r = session(&label, &over, &mut hub, left.clamp(Duration::from_secs(1), LIMIT), || { up = true; on.store(true, Relaxed); let _ = tell.send(Event::Paired); });
+                on.store(false, Relaxed);
                 if over.load(Relaxed) { break; }
                 eprintln!("{label:?}: {}", match &r { Ok(()) => "silent".into(), Err(e) => e.to_string() });
                 if up { known = true; heard = Instant::now(); }
@@ -122,7 +129,7 @@ impl Sensor {
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        Sensor { label, stop, events }
+        Sensor { label, stop, up: up_now, events }
     }
 }
 impl Drop for Sensor { fn drop(&mut self) { self.stop.store(true, Relaxed); } }
@@ -203,13 +210,31 @@ fn main() {
     let agent = Arc::new(agent::Keeper::new());
     // `new`: the sensor whose label was just shown; the window tells how it goes
     let (mut clients, mut camera, mut sensors, mut new): (Vec<Peer>, Option<Camera>, Vec<Sensor>, Option<Label>) = (vec![], None, vec![], None);
+    // `fresh`: whose label was read, and when it was paired
+    let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(TAGS.into()), None::<(Label, Instant)>, false);
     let (mut state, mut sent, mut until) = (PairState::default(), PairState::default(), Instant::now());
     loop {
         std::thread::sleep(Duration::from_millis(if camera.is_some() { 15 } else { 50 }));
         while let Ok((c, _)) = door.accept() { if clients.len() < 4 && let Ok(mut p) = Peer::new(c) { p.send(&state); clients.push(p); } }
-        for r in clients.iter_mut().flat_map(|p| p.receive::<PairRequest>()) {
+        let mut found = None;
+        for r in clients.iter_mut().flat_map(|p| p.receive::<PairRequest>()).collect::<Vec<_>>() {
+            if let PairRequest::Tag { uid } = r {
+                let known = tags.find(&uid);
+                let teach = fresh.take_if(|(_, t)| t.elapsed() < TEACH).filter(|(l, _)| known.as_ref() != Some(l));
+                state.open = true;
+                camera = None;
+                until = Instant::now() + Duration::from_secs(4);
+                state.phase = match (teach, known) {
+                    _ if tags::changes(&uid) => PairPhase::TagChanges,
+                    (Some((l, _)), _) => match tags.learn(&uid, &l) { Ok(()) => { eprintln!("{l:?}: a tag stands for it now"); PairPhase::TagTied } Err(e) => { eprintln!("tag: {e}"); PairPhase::TagUnknown } },
+                    (None, Some(l)) if sensors.iter().any(|s| s.label.address == l.address && s.up.load(Relaxed)) => PairPhase::Already,
+                    (None, Some(l)) => { found = Some(l); by_tag = true; PairPhase::Connecting }
+                    (None, None) => PairPhase::TagUnknown,
+                };
+                continue;
+            }
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
-            if matches!(r, PairRequest::Forget) { for s in sensors.drain(..) { agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
+            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
             else if camera.is_none() {
@@ -219,9 +244,8 @@ fn main() {
                 if camera.is_none() { state.phase = PairPhase::NoCamera; }
             }
         }
-        let mut found = None;
         let mut ended = false;
-        if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => found = Some(l), None => state.phase = PairPhase::OtherCode } } } }
+        if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => { found = Some(l); by_tag = false; } None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }
         if let Some(l) = found {
             camera = None;
@@ -231,7 +255,7 @@ fn main() {
         }
         sensors.retain(|s| s.events.try_iter().all(|e| {
             let shown = new.as_ref().is_some_and(|n| n.address == s.label.address) && state.phase == PairPhase::Connecting;
-            let (phase, seconds, stays) = match e { Event::Paired => { state.paired = true; (PairPhase::Paired, 2, true) } Event::Refused => (PairPhase::Refused, 5, false), Event::NotFound => (PairPhase::NotFound, 5, false), Event::GivenUp => return false };
+            let (phase, seconds, stays) = match e { Event::Paired => { state.paired = true; if shown && !by_tag { fresh = Some((s.label.clone(), Instant::now())); } (PairPhase::Paired, 2, true) } Event::Refused => (PairPhase::Refused, 5, false), Event::NotFound => (PairPhase::NotFound, 5, false), Event::GivenUp => return false };
             if shown { state.phase = phase; until = Instant::now() + Duration::from_secs(seconds); }
             stays
         }));

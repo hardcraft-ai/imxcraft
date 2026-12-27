@@ -16,6 +16,9 @@ Read `sensors/pico-w/README.md` first (wiring, build, label, what pairing protec
 ## A camera on another board
 `/etc/default/sensor-link` has `CAMERA=` a program that writes 640 x 480 UYVY frames to standard output, upright, until it is stopped. A lens that focuses: let the program step it through near distances, about a third of a second at each. `sensor-link --decode FRAME` tries one frame. Without that file the service does not start, and everything else works. A button of the board: one line `{"t":"toggle"}` to `/run/imxcraft/pair.sock`.
 
+## Pairing with an NFC tag
+A board with a reader: a program that sends `{"t":"tag","uid":"<number in hex>"}` to `/run/imxcraft/pair.sock` for each tag that comes. A tag shown within a minute after a label was read is tied to that sensor; afterwards the tag alone pairs it. Send only the number, and keep it out of logs and off the screen: people use their own cards. The ties are in `/var/lib/imxcraft/tags.json`, with the labels' keys, for root only; removing the file forgets them. A tag's number can be copied, so it shows only that somebody was at the reader.
+
 ## When it fails
 - `journalctl -u sensor-link` on the board, and the Pico's USB serial port, tell each side's story. The camera's picture on the screen shows whether the code is sharp and whole.
 - "The sensor does not answer": is it on, near, and not paired to another hub? One hub at a time.
