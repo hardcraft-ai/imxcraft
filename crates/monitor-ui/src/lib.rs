@@ -10,22 +10,24 @@ slint::include_modules!();
 /// Traces are drawn this much late, so that packets become an even movement.
 const DELAY_MS: u64 = 150;
 
-/// The one trace on the screen: the best kind that keeps coming.
-pub struct Trace { sweep: Sweep, queue: VecDeque<(u64, f32)>, showing: String, came: u64, pen_us: u64, covered: bool }
+/// The one trace on the screen: the first of the profile's that keeps coming.
+pub struct Trace { names: Vec<hub_ipc::TraceName>, sweep: Sweep, queue: VecDeque<(u64, f32)>, showing: String, came: u64, pen_us: u64, covered: bool }
 impl Default for Trace {
-    fn default() -> Self { Trace { sweep: Sweep::new(0, 520, 480, 127, Xrgb(0x6fe08a), Xrgb(0x1f1812), 124.0), queue: VecDeque::new(), showing: String::new(), came: 0, pen_us: 0, covered: false } }
+    fn default() -> Self { Trace { names: vec![], sweep: Sweep::new(0, 520, 480, 127, Xrgb(0x6fe08a), Xrgb(0x1f1812), 124.0), queue: VecDeque::new(), showing: String::new(), came: 0, pen_us: 0, covered: false } }
 }
 impl Trace {
     pub fn wave(&mut self, ui: &Monitor, kind: &str, start_ms: u64, period_us: u32, samples: &[u16], mono: u64) {
-        let rank = |k: &str| ["ecg", "ppg", "light"].iter().position(|n| *n == k);
+        let rank = |k: &str| self.names.iter().position(|n| n.kind == k);
         let Some(r) = rank(kind) else { return };
         if kind != self.showing {
             if mono - self.came < 2_000 && rank(&self.showing).is_some_and(|s| s < r) { return; }
-            self.queue.clear(); self.sweep.restart(); ui.set_trace(kind.into()); self.showing = kind.into();
+            self.queue.clear(); self.sweep.restart(); ui.set_trace(self.names[r].label.get(ui.global::<Tr>().get_fi()).into()); self.showing = kind.into();
         }
         self.came = mono;
         self.queue.extend(samples.iter().enumerate().map(|(i, v)| (start_ms * 1_000 + i as u64 * period_us as u64, *v as f32 / 1_000.0)));
     }
+    /// Which traces there are; before their first samples nothing is drawn.
+    pub fn know(&mut self, s: &State) { if self.names != s.traces { self.names = s.traces.clone(); self.showing.clear(); } }
     pub fn forget(&mut self) { self.queue.clear(); self.pen_us = 0; }
     pub fn wipe(&mut self, screen: &mut Screen) { self.sweep.wipe(screen); }
     /// `cover`: something lies over the trace; it goes on behind it and returns with an empty sheet. `ok`: the hub is heard.
@@ -46,18 +48,21 @@ impl Trace {
 pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.agent.text = None; last.agent.proposal = None; }
 pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() }
 
-fn reading(s: &State, name: &str, fi: bool) -> Reading {
-    let Some(v) = s.values.iter().find(|v| v.name == name) else { return Reading { value: "---".into(), ..Default::default() } };
+/// What stands at a place of the screen.
+fn reading(s: &State, place: &str, fi: bool) -> Reading {
+    let Some(v) = s.values.iter().find(|v| v.place == place) else { return Reading { value: "---".into(), ..Default::default() } };
     let limit = |l: Option<f32>| l.map_or("–".into(), |l| format!("{l:.0}"));
-    let value = match (v.status.as_str(), v.value) { ("not_measured", _) => "---".into(), (_, Some(x)) => format!("{x:.0}"), _ => "-?-".into() };
+    let (value, unit) = match (v.status.as_str(), v.value) { ("not_measured", _) => ("---".into(), v.show.clone()), (_, Some(x)) => number(x, v, fi), _ => ("-?-".into(), v.show.clone()) };
     let age = match (v.status.as_str(), v.age_ms) { ("stale", Some(a)) => format!("{} s", a / 1_000), ("sensor_off", _) => if fi { "irti" } else { "off" }.into(), _ => String::new() };
-    Reading { value: value.into(), status: v.status.as_str().into(), age: age.into(), limits: if v.high.is_none() { format!("{}–", limit(v.low)) } else { format!("{}–{}", limit(v.low), limit(v.high)) }.into() }
+    let limits = match (v.low, v.high) { (None, None) => String::new(), (_, None) => format!("{}–", limit(v.low)), _ => format!("{}–{}", limit(v.low), limit(v.high)) };
+    let unit = if v.number > 0 { format!("{unit} #{}", v.number) } else { unit };
+    Reading { value: value.into(), status: v.status.as_str().into(), age: age.into(), limits: limits.into(), label: v.label.get(fi).into(), unit: unit.into(), tint: slint::Color::from_argb_encoded(0xff00_0000 | v.tint) }
 }
-/// Light as a large number: `(value, unit)`, at most three digits.
-fn light_text(lux: f32, fi: bool) -> (String, &'static str) {
-    let (v, unit) = if lux < 999.5 { (lux, "lx") } else { (lux / 1_000.0, "klx") };
-    let t = if v < 9.95 { format!("{v:.1}") } else { format!("{v:.0}") };
-    (if fi { t.replace('.', ",") } else { t }, unit)
+/// As a large number: at most three digits, decimals only while they fit. Gives the unit too: large values may be shown in thousands.
+fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
+    let (x, unit) = match &v.thousands { Some(k) if x >= 999.5 => (x / 1_000.0, k), _ => (x, &v.show) };
+    let t = if v.decimals > 0 && x.abs() < 9.95 { format!("{x:.1}") } else { format!("{x:.0}") };
+    (if fi { t.replace('.', ",") } else { t }.replace('-', "–"), unit.clone())
 }
 /// Puts the pairing view on the screen; the camera's picture comes as a file.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
@@ -72,11 +77,6 @@ pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
         ui.set_pair_seen(true);
     }
 }
-fn scenario_name(id: &str, fi: bool) -> &str {
-    if !fi { return id; }
-    match id { "stable" => "vakaa", "desaturation" => "happi laskee", "tachycardia" => "syke nousee", "sensor-off" => "anturi irti", "radio-loss" => "radiokatko", "noisy" => "häiriöitä", o => o }
-}
-
 pub fn ai_text(on: bool, fi: bool) -> &'static str {
     match (on, fi) { (true, true) => "Tekoäly sallittu", (false, true) => "Tekoäly pois päältä", (true, false) => "AI allowed", (false, false) => "AI switched off" }
 }
@@ -113,19 +113,11 @@ fn sensors_text(all: &[hub_ipc::Sensor], fi: bool) -> Option<String> {
 
 /// Puts one state of the hub on the screen. Nothing here decides about alarms.
 pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), fi: bool) {
-    let is = |n: &str| last.values.iter().any(|v| v.name == n && v.status != "not_measured");
-    let light = is("LUX") && !is("HR");
-    ui.set_light(light);
-    if light {
-        let v = last.values.iter().find(|v| v.name == "LUX").and_then(|v| v.value);
-        let (t, unit) = light_text(v.unwrap_or(0.0), fi);
-        let r = reading(last, "LUX", fi);
-        ui.set_light_unit(unit.into());
-        ui.set_hr(Reading { value: if v.is_some() { t.into() } else { r.value }, limits: "".into(), ..r });
-    } else { ui.set_hr(reading(last, "HR", fi)); }
-    ui.set_spo2(reading(last, "SpO2", fi)); ui.set_spo2_second(reading(last, "SpO2 2", fi)); ui.global::<Tr>().set_two(is("SpO2 2")); ui.set_resp(reading(last, "RESP", fi));
+    ui.set_main(reading(last, "main", fi)); ui.set_left(reading(last, "left", fi)); ui.set_right(reading(last, "right", fi)); ui.set_fourth(reading(last, "fourth", fi));
+    ui.set_four(last.values.iter().any(|v| v.place == "fourth"));
+    ui.set_banner(last.banner.get(fi).into()); ui.set_sweep(last.sweep.get(fi).into());
     let heard = sensors_text(&last.sensors, fi);
-    ui.set_scenario(heard.as_deref().unwrap_or(scenario_name(last.scenario.as_deref().unwrap_or(""), fi)).into());
+    ui.set_scenario(heard.as_deref().or(last.scenario_name.as_ref().map(|t| t.get(fi))).unwrap_or("").into());
     if !last.source.is_empty() { ui.set_source(last.source.as_str().into()); }
     ui.set_clock(format!("{hour:02}{}{minute:02}", if fi { '.' } else { ':' }).into());
     ui.set_beat(last.now_ms / 500 % 2 == 0);
@@ -134,7 +126,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
     let same: Vec<_> = last.alerts.iter().filter(|a| Some((a.priority.clone(), a.phase == "active")) == top).collect();
     match same.get((mono / 2_000) as usize % same.len().max(1)) {
         Some(a) => {
-            ui.set_priority(a.priority.as_str().into()); ui.set_phase(a.phase.as_str().into()); ui.set_alarm_id(a.id as i32); ui.set_more(last.alerts.len() as i32 - 1);
+            ui.set_priority(a.priority.as_str().into()); ui.set_phase(a.phase.as_str().into()); ui.set_alarm_id(a.id as i32); ui.set_alarm_text(a.text.get(fi).into()); ui.set_more(last.alerts.len() as i32 - 1);
             // 2 Hz for high, 0.5 Hz for medium, steady for low (ALM-24)
             ui.set_blink_on(match a.priority.as_str() { "high" => mono % 500 < 250, "medium" => mono % 2_000 < 1_000, _ => true });
         }
@@ -153,14 +145,15 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_ipc::{AgentView, Alert, Proposal, Value};
-    fn value(name: &str, v: Option<f32>, status: &str) -> Value { Value { name: name.into(), unit: "/min".into(), mdc: None, status: status.into(), value: v, age_ms: None, low: Some(30.0), high: Some(150.0) } }
+    use hub_ipc::{AgentView, Alert, Proposal, Text, Value};
+    fn value(place: &str, v: Option<f32>, status: &str) -> Value { Value { place: place.into(), label: Text::new("Lämpö", "Air"), show: "°C".into(), tint: 0x6fe08a, status: status.into(), value: v, low: Some(5.0), high: Some(150.0), ..Default::default() } }
     fn state(alert: Option<(&str, &str)>, agent: AgentView) -> State {
-        State { source: "sim".into(), scenario: Some("stable".into()), link: true, values: vec![value("HR", Some(188.0), "valid"), value("SpO2", None, "sensor_off"), value("RESP", Some(16.0), "questionable")],
-            alerts: alert.map(|(p, f)| Alert { id: 2, priority: p.into(), technical: false, phase: f.into(), since_ms: 0 }).into_iter().collect(), agent, ..Default::default() }
+        State { source: "sim".into(), scenario: Some("stable".into()), scenario_name: Some(Text::new("tasaista", "stable")), banner: Text::new("EI OHJAUSKÄYTTÖÖN", "NOT FOR CONTROL"), link: true, values: vec![value("main", Some(188.0), "valid"), value("left", None, "sensor_off"), value("right", Some(16.0), "questionable")],
+            alerts: alert.map(|(p, f)| Alert { id: 2, text: Text::new("Liian kuuma", "Too hot"), priority: p.into(), phase: f.into(), ..Default::default() }).into_iter().collect(), agent, ..Default::default() }
     }
-    #[test] fn light_fits_the_tile() {
-        assert_eq!([0.0, 9.96, 364.2, 999.6, 12_345.0].map(|l| light_text(l, true)), [("0,0".into(), "lx"), ("10".into(), "lx"), ("364".into(), "lx"), ("1,0".into(), "klx"), ("12".into(), "klx")]);
+    #[test] fn numbers_fit_the_tile() {
+        let v = Value { thousands: Some("klx".into()), show: "lx".into(), decimals: 1, ..Default::default() };
+        assert_eq!([0.0, 9.96, 364.2, 999.6, 12_345.0, -3.24].map(|x| number(x, &v, true)), [("0,0", "lx"), ("10", "lx"), ("364", "lx"), ("1,0", "klx"), ("12", "klx"), ("–3,2", "lx")].map(|(a, b)| (a.to_string(), b.to_string())));
     }
     #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
         for (p, colour) in ALARM {
@@ -174,10 +167,10 @@ mod tests {
             }
         }
     }
-    #[test] fn a_second_saturation_takes_a_place_of_its_own() {
-        let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("SpO2", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(value("SpO2 2", v, how)); } render(&s, true) };
+    #[test] fn a_fourth_value_takes_a_place_of_its_own() {
+        let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("left", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(Value { number: 2, ..value("fourth", v, how) }); } render(&s, true) };
         let differ = |a: &Screen, b: &Screen, x: std::ops::Range<usize>, y: std::ops::Range<usize>| y.clone().any(|r| a.ram[r * 480 + x.start..r * 480 + x.end] != b.ram[r * 480 + x.start..r * 480 + x.end]);
-        let (one, none) = (with(None), with(Some((None, "not_measured")))); assert!(one.ram == none.ram);
+        let one = with(None);
         let (a, b) = (with(Some((Some(100.0), "valid"))), with(Some((None, "too_old"))));
         // only its own quarter tells the two apart, and nothing outside the values has moved
         assert!(differ(&a, &b, 240..480, 389..486) && !differ(&a, &b, 0..480, 0..389) && !differ(&a, &b, 0..240, 389..486) && !differ(&a, &b, 0..480, 486..800));
@@ -205,7 +198,7 @@ mod tests {
     /// CHK-06, CHK-13, UI-02: banner in every picture, alarm colours only in the alarm area, agent only in the trace area.
     #[test] fn every_screen_keeps_its_rules() {
         let ai = AgentView { enabled: true, client: Some("MCP".into()), model: Some("model".into()), text: Some("x ".repeat(65).trim().into()), ..Default::default() };
-        let ask = AgentView { proposal: Some(Proposal { id: 1, text: "Potilas käännettiin kyljelleen klo 14.05, anturi tarkistettu".into() }), ..ai.clone() };
+        let ask = AgentView { proposal: Some(Proposal { id: 1, text: "Kasvihuoneen ovi avattiin klo 14.05, anturi tarkistettu".into() }), ..ai.clone() };
         let pointed = AgentView { highlight: Some("acknowledge".into()), ..Default::default() };
         for fi in [true, false] {
             let plain = render(&state(None, AgentView::default()), fi);

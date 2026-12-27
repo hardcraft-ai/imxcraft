@@ -1,0 +1,43 @@
+{
+  "banner": { "fi": "EI OHJAUSKÄYTTÖÖN", "en": "NOT FOR CONTROL" },
+  "quantities": [
+    { "name": "AIR", "label": { "fi": "Lämpö", "en": "Air" }, "ucum": "Cel", "unit": "°C", "decimals": 1, "tint": "#6fe08a", "code": 6 },
+    { "name": "SOIL", "label": { "fi": "Multa", "en": "Soil" }, "ucum": "%", "unit": "%", "tint": "#e0a878", "code": 8, "second": "SOIL 2" },
+    { "name": "SOIL 2", "label": { "fi": "Multa", "en": "Soil" }, "ucum": "%", "unit": "%", "tint": "#e0a878" },
+    { "name": "RH", "label": { "fi": "Kosteus", "en": "Humid." }, "ucum": "%", "unit": "%", "tint": "#9dbbff", "code": 7 },
+    { "name": "LUX", "label": { "fi": "Valo", "en": "Light" }, "ucum": "lx", "unit": "lx", "thousands": "klx", "decimals": 1, "tint": "#ffe2a8", "code": 5 }
+  ],
+  "traces": [{ "kind": "light", "label": { "fi": "Valo", "en": "Light" }, "code": 5 }],
+  "sweep": { "fi": "4 s", "en": "4 s" },
+  "screen": { "main": ["AIR", "LUX"], "left": ["SOIL"], "right": ["RH"], "fourth": ["SOIL 2", "LUX"] },
+  "rules": [
+    { "id": 1, "of": "AIR", "when": { "below": 5 }, "delay_s": 5, "priority": "high", "text": { "fi": "Pakkasen vaara", "en": "Danger of frost" } },
+    { "id": 2, "of": "AIR", "when": { "above": 38 }, "delay_s": 5, "priority": "high", "text": { "fi": "Liian kuuma", "en": "Too hot" } },
+    { "id": 3, "of": "SOIL", "when": { "below": 15 }, "delay_s": 30, "priority": "high", "text": { "fi": "Multa{n} kuiva", "en": "Soil{n} dry" } },
+    { "id": 4, "of": "RH", "when": { "below": 30 }, "delay_s": 120, "priority": "medium", "text": { "fi": "Ilma kuivaa", "en": "Air too dry" } },
+    { "id": 5, "of": "RH", "when": { "above": 92 }, "delay_s": 120, "priority": "medium", "text": { "fi": "Homeen vaara", "en": "Danger of mould" } },
+    { "id": 6, "of": "SOIL 2", "when": { "below": 15 }, "delay_s": 30, "priority": "high", "text": { "fi": "Multa{n} kuiva", "en": "Soil{n} dry" } },
+    { "id": 10, "of": "AIR", "when": "missing", "priority": "medium", "text": { "fi": "Lämpö: ei mittausta", "en": "Air: no reading" } },
+    { "id": 11, "of": "SOIL", "when": "missing", "priority": "medium", "text": { "fi": "Multa{n}: ei mittausta", "en": "Soil{n}: no reading" } },
+    { "id": 12, "of": "RH", "when": "missing", "priority": "medium", "text": { "fi": "Kosteus: ei mittausta", "en": "Humidity: no reading" } },
+    { "id": 13, "of": "LUX", "when": "missing", "priority": "low", "text": { "fi": "Valo: ei mittausta", "en": "Light: no reading" } },
+    { "id": 14, "of": "SOIL 2", "when": "missing", "priority": "medium", "text": { "fi": "Multa{n}: ei mittausta", "en": "Soil{n}: no reading" } }
+  ],
+  "simulator": {
+    "values": {
+      "AIR": { "at": 22.4, "noise": 0.2, "every_s": 5 },
+      "SOIL": { "at": 41, "noise": 0.6, "every_s": 10 },
+      "RH": { "at": 64, "noise": 1.2, "every_s": 3 },
+      "LUX": { "at": 18200, "noise": 700 }
+    },
+    "waves": [{ "kind": "light", "per_minute": 11, "base": 0.78, "bells": [[0.3, 0.07, -0.34], [0.58, 0.12, -0.22], [0.8, 0.03, -0.12]], "noise": 0.012, "with": "LUX" }],
+    "scenarios": [
+      { "id": "stable", "name": { "fi": "tasaista", "en": "stable" }, "shows": "normal values, no alarms" },
+      { "id": "drought", "name": { "fi": "kuivuu", "en": "drought" }, "shows": "soil dries below its limit; high alarm after about 50 s", "change": { "SOIL": [-30, 25], "RH": [-18, 30], "AIR": [6, 30] } },
+      { "id": "heat", "name": { "fi": "kuumenee", "en": "heat" }, "shows": "air temperature climbs above its limit; high alarm after about 20 s", "change": { "AIR": [20, 15] } },
+      { "id": "sensor-off", "name": { "fi": "anturi irti", "en": "sensor off" }, "shows": "air sensor comes off; technical alarms within 2 s, no invented numbers", "off": ["AIR", "RH"] },
+      { "id": "radio-loss", "name": { "fi": "radiokatko", "en": "radio loss" }, "shows": "radio link breaks; link alarm after 2 s, values age and disappear after 10 s", "link_lost": true },
+      { "id": "noisy", "name": { "fi": "häiriöitä", "en": "noisy" }, "shows": "disturbed signal; values carry a question mark", "disturbed": ["AIR", "RH", "LUX"] }
+    ]
+  }
+}

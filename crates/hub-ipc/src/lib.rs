@@ -9,6 +9,14 @@ use std::{io::{self, Read, Write}, os::unix::net::UnixStream};
 
 pub const DIR: &str = "/run/imxcraft";
 
+/// Words in both languages of the screen.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Text { pub fi: String, pub en: String }
+impl Text {
+    pub fn new(fi: &str, en: &str) -> Text { Text { fi: fi.into(), en: en.into() } }
+    pub fn get(&self, fi: bool) -> &str { if fi { &self.fi } else { &self.en } }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromHub {
@@ -19,6 +27,7 @@ pub enum FromHub {
     /// An agent's request was carried out.
     Done { id: Option<u32> },
     Rules { rules: Vec<Rule> },
+    Scenarios { scenarios: Vec<Scenario> },
     /// Buckets of `step_s` seconds, oldest first; an empty bucket has no numbers.
     Trend { name: String, step_s: u32, buckets: Vec<Bucket> },
     /// To the screen: save the picture to [`SHOT`], then answer `ShotDone`.
@@ -27,7 +36,9 @@ pub enum FromHub {
 pub const SHOT: &str = "/run/imxcraft/screen.ppm";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Rule { pub id: u16, pub param: Option<String>, pub test: String, pub limit: Option<f32>, pub unit: Option<String>, pub delay_s: f32, pub priority: String, pub technical: bool }
+pub struct Rule { pub id: u16, pub text: Text, pub param: Option<String>, pub test: String, pub limit: Option<f32>, pub unit: Option<String>, pub delay_s: f32, pub priority: String, pub technical: bool }
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Scenario { pub id: String, pub name: Text, pub shows: String }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Bucket { pub ago_s: u32, pub n: u32, pub min: Option<f32>, pub mean: Option<f32>, pub max: Option<f32> }
 /// What an AI agent has on the screen. Always labelled there as produced by an AI (AI-14).
@@ -49,6 +60,9 @@ pub struct State {
     /// `sim`, `replay` or `live`; set by the source, never by a user interface (MOD-04).
     pub source: String, pub source_version: String, pub hub_version: String,
     pub scenario: Option<String>, pub link: bool,
+    #[serde(default)] pub scenario_name: Option<Text>,
+    /// Second line of the banner, the traces' names (the first is preferred) and what the width of the trace means.
+    #[serde(default)] pub banner: Text, #[serde(default)] pub traces: Vec<TraceName>, #[serde(default)] pub sweep: Text,
     pub values: Vec<Value>, pub alerts: Vec<Alert>,
     pub sound: Option<String>, pub lamp: Option<String>, pub lamp_flashing: bool,
     pub audio_pause_left_s: Option<u32>,
@@ -62,17 +76,28 @@ pub struct State {
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
 }
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct TraceName { pub kind: String, pub label: Text }
+/// A measurement with everything a screen needs to show it: a screen knows no quantity by name.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Value {
+    /// `unit` is a UCUM code, `show` what people read.
     pub name: String, pub unit: String, pub mdc: Option<u32>,
+    #[serde(default)] pub label: Text, #[serde(default)] pub show: String, #[serde(default)] pub thousands: Option<String>,
+    #[serde(default)] pub decimals: u8, /// 0xrrggbb.
+    #[serde(default)] pub tint: u32,
+    /// `main`, `left`, `right`, `fourth`, or empty: not on the screen.
+    #[serde(default)] pub place: String,
+    /// 1 or 2 while two sensors measure the same quantity, else 0.
+    #[serde(default)] pub number: u8,
     /// `not_measured`, `valid`, `questionable`, `stale`, `sensor_off`, `invalid` or `too_old`. Only the first
     /// three after `not_measured` come with a value.
     pub status: String, pub value: Option<f32>, pub age_ms: Option<u64>,
     pub low: Option<f32>, pub high: Option<f32>,
 }
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Alert {
-    pub id: u16, pub priority: String, pub technical: bool,
+    pub id: u16, #[serde(default)] pub text: Text, pub priority: String, pub technical: bool,
     /// `active`, `acknowledged` or `latched`.
     pub phase: String, pub since_ms: u64,
 }
@@ -85,6 +110,8 @@ pub enum ToHub {
     AgentEnabled { on: bool }, DismissText, Decide { id: u32, accept: bool }, ShotDone,
     /// Back from a sensor to the simulator, when hubd runs with `--source auto`.
     UseSimulator,
+    /// The next scenario of the simulator.
+    NextScenario,
     // both, simulator only
     Scenario { id: String },
     // agent
@@ -92,7 +119,7 @@ pub enum ToHub {
     /// Audit entry before every tool call (LOG-06).
     Tool { name: String, args: String },
     Say { model: String, text: String }, ClearText, Highlight { control: String }, Propose { text: String },
-    GetRules, GetTrend { name: String, seconds: u32 }, Shot,
+    GetRules, GetScenarios, GetTrend { name: String, seconds: u32 }, Shot,
 }
 
 /// Written by the board's own battery program, at least once a minute; hubd ignores an older file.
@@ -128,9 +155,10 @@ pub enum FromSource {
     /// First message; another protocol number is refused (HAL-03). `sensor`: whose measurements these are. Several adapters may
     /// be there at a time, each for a sensor of its own; one with the same sensor replaces the earlier one.
     Hello { protocol: u32, name: String, version: String, #[serde(default)] sensor: Option<String> },
-    /// `name`: HR, SpO2, RESP, TEMP, LUX. A second sensor's SpO2 becomes the hub's own `SpO2 2`. `validity`: valid, questionable, invalid, sensor_off.
+    /// `name`: as in the hub's profile, or `#` and the number it has there. Where the profile knows a second of the same quantity,
+    /// another sensor's values become that one. `validity`: valid, questionable, invalid, sensor_off.
     Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
-    /// `kind`: ecg, ppg, resp, light. Samples 0..1000 for display; `age_ms` is the age of the first one.
+    /// `kind`: a trace of the profile, by name or number. Samples 0..1000 for display; `age_ms` is the age of the first one.
     Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },
     /// Radio link between sensors and hub.
     Link { up: bool },
@@ -193,6 +221,6 @@ impl Peer {
 mod tests {
     use super::*;
     #[test] fn documented_adapter_messages_parse() {
-        for l in [r#"{"t":"hello","protocol":1,"name":"x","version":"1"}"#, r#"{"t":"metric","name":"HR","value":72,"validity":"valid"}"#, r#"{"t":"metric","name":"HR","value":null,"validity":"sensor_off","age_ms":5}"#, r#"{"t":"wave","kind":"ecg","period_us":4000,"seq":1,"samples":[1,2]}"#, r#"{"t":"link","up":false}"#] { serde_json::from_str::<FromSource>(l).unwrap(); }
+        for l in [r#"{"t":"hello","protocol":1,"name":"x","version":"1"}"#, r#"{"t":"metric","name":"AIR","value":72,"validity":"valid"}"#, r#"{"t":"metric","name":"AIR","value":null,"validity":"sensor_off","age_ms":5}"#, r##"{"t":"wave","kind":"#5","period_us":4000,"seq":1,"samples":[1,2]}"##, r#"{"t":"link","up":false}"#] { serde_json::from_str::<FromSource>(l).unwrap(); }
     }
 }

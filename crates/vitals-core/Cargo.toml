@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-[package]
-name = "vitals-core"
-description = "Vital-sign model and alarm engine: no operating system, no user interface, no dependencies"
-version.workspace = true
-edition.workspace = true
-license.workspace = true

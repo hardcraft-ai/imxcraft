@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# deploy.sh root@board – builds for Armv7, installs hubd and monitor-ui as services and mcpd for AI agents.
+# deploy.sh root@board [profile.json] – builds for Armv7, installs hubd and monitor-ui as services and mcpd for AI agents.
+# The profile says what the board measures; without one the board keeps what it has, or shows the greenhouse built in.
 # Agents log in as imxagent with the same keys as root, and that login can run nothing but mcpd.
 set -e; cd "$(dirname "$0")/.."; T=armv7-unknown-linux-musleabihf
 # TLS of hub-link has some C and assembler: any clang does but Xcode's (then CC_armv7_unknown_linux_musleabihf=…/llvm/bin/clang)
@@ -8,6 +9,7 @@ export CC_armv7_unknown_linux_musleabihf="${CC_armv7_unknown_linux_musleabihf:-c
 cargo build --release -p hubd -p monitor-ui -p mcpd -p sensor-link -p hub-link --target $T
 D=${CARGO_TARGET_DIR:-target}/$T/release
 scp -q "$D/hubd" "$D/monitor-ui" "$D/mcpd" "$D/sensor-link" "$D/hub-link" deploy/hubctl.py deploy/*.service "$1:/tmp/"
+if [ -n "$2" ]; then scp -q "$2" "$1:/tmp/profile.json"; fi
 ssh "$1" 'set -e; cd /tmp
 id imxagent >/dev/null 2>&1 || useradd --system --create-home --shell /bin/sh imxagent
 install -d -m 700 -o imxagent -g imxagent /home/imxagent/.ssh
@@ -18,4 +20,5 @@ for s in hubd monitor-ui sensor-link hub-link; do install -m 644 $s.service /etc
 systemctl daemon-reload; systemctl mask -q --now getty@tty1
 systemctl stop monitor-ui sensor-link hub-link hubd 2>/dev/null || true
 install -m 755 hubd monitor-ui mcpd sensor-link hub-link /usr/local/bin/; rm -f hubd monitor-ui mcpd sensor-link hub-link hubctl.py hubd.service monitor-ui.service sensor-link.service hub-link.service
+if [ -f profile.json ]; then hubd=/usr/local/bin/hubd; $hubd --check profile.json; install -D -m 644 profile.json /etc/imxcraft/profile.json; rm profile.json; fi
 systemctl enable -q --now hubd monitor-ui sensor-link hub-link; sleep 1; systemctl is-active hubd monitor-ui'

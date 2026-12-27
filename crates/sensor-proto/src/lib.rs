@@ -104,41 +104,36 @@ impl Session {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[repr(u8)]
-pub enum Quantity { HeartRate = 1, SpO2 = 2, Light = 5 }
+/// What is measured, as a number that the hub's profile knows (`code`). Values and traces have numbers of their own.
+pub const LIGHT: u8 = 5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
 pub enum Validity { Valid = 0, Questionable = 1, Invalid = 2, SensorOff = 3 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[repr(u8)]
-pub enum Trace { Ppg = 2, Light = 5 }
 
 pub const SAMPLES: usize = (MAX_BODY - 5) / 2;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     /// In thousandths of the unit; without a meaning unless `Valid` or `Questionable`.
-    Value { what: Quantity, validity: Validity, milli: i32 },
+    Value { what: u8, validity: Validity, milli: i32 },
     /// 0..1000, for display.
-    Wave { what: Trace, period_us: u32, samples: Vec<u16, SAMPLES> },
+    Wave { what: u8, period_us: u32, samples: Vec<u16, SAMPLES> },
 }
 impl Message {
     fn kind(&self) -> u8 { match self { Message::Value { .. } => 1, Message::Wave { .. } => 2 } }
     fn write(&self, p: &mut Packet) {
         match self {
-            Message::Value { what, validity, milli } => { let _ = p.extend_from_slice(&[*what as u8, *validity as u8]); let _ = p.extend_from_slice(&milli.to_le_bytes()); }
-            Message::Wave { what, period_us, samples } => { let _ = p.push(*what as u8); let _ = p.extend_from_slice(&period_us.to_le_bytes()); for s in samples { let _ = p.extend_from_slice(&s.to_le_bytes()); } }
+            Message::Value { what, validity, milli } => { let _ = p.extend_from_slice(&[*what, *validity as u8]); let _ = p.extend_from_slice(&milli.to_le_bytes()); }
+            Message::Wave { what, period_us, samples } => { let _ = p.push(*what); let _ = p.extend_from_slice(&period_us.to_le_bytes()); for s in samples { let _ = p.extend_from_slice(&s.to_le_bytes()); } }
         }
     }
     fn read(kind: u8, b: &[u8]) -> Option<Message> {
         match (kind, b) {
             (1, &[q, v, a, b, c, d]) => Some(Message::Value {
-                what: match q { 1 => Quantity::HeartRate, 2 => Quantity::SpO2, 5 => Quantity::Light, _ => return None },
+                what: q,
                 validity: match v { 0 => Validity::Valid, 1 => Validity::Questionable, 2 => Validity::Invalid, 3 => Validity::SensorOff, _ => return None },
                 milli: i32::from_le_bytes([a, b, c, d]) }),
             (2, &[t, a, b, c, d, ref s @ ..]) if s.len() % 2 == 0 => Some(Message::Wave {
-                what: match t { 2 => Trace::Ppg, 5 => Trace::Light, _ => return None },
-                period_us: u32::from_le_bytes([a, b, c, d]), samples: s.chunks(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect() }),
+                what: t, period_us: u32::from_le_bytes([a, b, c, d]), samples: s.chunks(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect() }),
             _ => None,
         }
     }
@@ -168,8 +163,8 @@ mod tests {
     }
     #[test] fn packets_open_once_and_only_untouched() {
         let (mut sensor, mut hub) = pair();
-        let v = Message::Value { what: Quantity::Light, validity: Validity::Valid, milli: 364_200 };
-        let w = Message::Wave { what: Trace::Light, period_us: 20_000, samples: (0..SAMPLES as u16).collect() };
+        let v = Message::Value { what: LIGHT, validity: Validity::Valid, milli: 364_200 };
+        let w = Message::Wave { what: LIGHT, period_us: 20_000, samples: (0..SAMPLES as u16).collect() };
         let (a, b) = (sensor.seal(&v, 12), sensor.seal(&w, 200));
         assert!(b.len() <= MAX_PACKET);
         for i in 0..a.len() { let mut x = a.clone(); x[i] ^= 1; assert!(hub.open(&x).is_none()); }

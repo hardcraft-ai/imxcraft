@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! hubd [--source sim|external|auto] [--volume 0..1] [--log FILE]
+//! hubd [--source sim|external|auto] [--volume 0..1] [--log FILE] [--profile FILE]
+//! hubd --check FILE – reads a profile, runs its scenarios and tells which alarms each gives and when
+//! What is measured, and its limits, come from the profile: `--profile`, else /etc/imxcraft/profile.json, else the greenhouse built in.
 //! `auto`: the simulator until a sensor adapter comes, then the adapter until the person at the device goes back.
 //! Owns values, limits, alarms and sound. Screens and agents only see its state.
 mod desk;
@@ -7,9 +9,12 @@ mod external;
 mod sound;
 mod wifi;
 use hub_ipc::{Alert, Bucket, DIR, FromHub, Peer, State, ToHub, Value};
-use std::{collections::VecDeque, io::Write, os::unix::{fs::PermissionsExt, net::UnixListener}, time::Duration};
-use vitals_core::*;
-use vitals_sim::{Scenario, Sim};
+use hub_core::*;
+use hub_sim::Sim;
+use profile::Profile;
+use std::{collections::VecDeque, io::Write, os::unix::{fs::PermissionsExt, net::UnixListener}, sync::Arc, time::Duration};
+
+const PROFILE: &str = "/etc/imxcraft/profile.json";
 
 fn mono() -> u64 {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
@@ -27,10 +32,10 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 fn prio(p: Priority) -> String { match p { Priority::High => "high", Priority::Medium => "medium", Priority::Low => "low" }.into() }
 
 /// The simulator is known by type: only it has scenarios, so nothing can start one on live data (AI-04).
-enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool } }
+enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool, profile: Arc<Profile> } }
 impl Feed {
     fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } => s, Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x } }
-    fn scenario(&self) -> Option<String> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s.scenario().id().into()) } else { None } }
+    fn sim(&mut self) -> Option<&mut Sim> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s) } else { None } }
     fn sensors(&self, now: u64) -> Vec<hub_ipc::Sensor> { match self { Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x.sensors(now), _ => vec![] } }
     /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
     fn arrived(&mut self, now: u64) -> bool {
@@ -40,13 +45,12 @@ impl Feed {
         *live
     }
     fn simulator(&mut self) -> bool {
-        let Feed::Auto { sim, adapter, live: live @ true } = self else { return false };
-        adapter.close(); *sim = Sim::new(1); *live = false;
+        let Feed::Auto { sim, adapter, live: live @ true, profile } = self else { return false };
+        adapter.close(); *sim = Sim::new(profile.clone(), 1); *live = false;
         true
     }
     fn start(&mut self, id: &str, now: u64) -> Result<(), String> {
-        let (Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. }) = self else { return Err("NotASimulator".into()) };
-        s.start(Scenario::from_id(id).ok_or("NoSuchScenario")?, now); Ok(())
+        if self.sim().ok_or("NotASimulator")?.start(id, now) { Ok(()) } else { Err("NoSuchScenario".into()) }
     }
 }
 
@@ -66,14 +70,13 @@ fn notice(path: &str) -> Option<String> {
     Some(t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// One value a second and parameter for an hour; `None` where nothing usable was measured.
-struct History { rows: VecDeque<[Option<f32>; Param::ALL.len()]> }
+/// One value a second and quantity for an hour; `None` where nothing usable was measured.
+struct History { rows: VecDeque<Vec<Option<f32>>> }
 impl History {
     fn trend(&self, p: Param, seconds: u32) -> (u32, Vec<Bucket>) {
         let n = (seconds as usize).clamp(10, 3_600).min(self.rows.len().max(1));
         let step = n.div_ceil(30);
-        let k = Param::ALL.iter().position(|q| *q == p).unwrap();
-        let rows: Vec<_> = self.rows.iter().rev().take(n).map(|r| r[k]).collect();
+        let rows: Vec<_> = self.rows.iter().rev().take(n).map(|r| r[p.0 as usize]).collect();
         let b = rows.chunks(step).enumerate().map(|(i, c)| {
             let v: Vec<f32> = c.iter().flatten().copied().collect();
             let f = |g: fn(f32, f32) -> f32| v.iter().copied().reduce(g);
@@ -82,15 +85,18 @@ impl History {
         (step as u32, b)
     }
 }
-fn rules(e: &Engine) -> Vec<hub_ipc::Rule> {
+fn rules(e: &Engine, f: &Profile) -> Vec<hub_ipc::Rule> {
     e.rules().map(|r| {
         let (param, test, limit) = match r.condition { Condition::Below(p, l) => (Some(p), "below", Some(l)), Condition::Above(p, l) => (Some(p), "above", Some(l)), Condition::Missing(p) => (Some(p), "no usable value", None), Condition::LinkDown => (None, "radio link down", None), Condition::Fault(_) => (None, "screen does not answer", None) };
-        hub_ipc::Rule { id: r.id, param: param.map(|p| p.name().into()), test: test.into(), limit, unit: param.map(|p| p.unit().into()), delay_s: r.delay_ms as f32 / 1e3, priority: prio(r.priority), technical: r.condition.kind() == Kind::Technical }
+        hub_ipc::Rule { id: r.id, text: f.alarm(r.id, |_| false), param: param.map(|p| f.quantity(p).name.clone()), test: test.into(), limit, unit: param.map(|p| f.quantity(p).ucum.clone()), delay_s: r.delay_ms as f32 / 1e3, priority: prio(r.priority), technical: r.condition.kind() == Kind::Technical }
     }).collect()
 }
 
-fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, wifi: &wifi::Watch, now: u64, epoch: u64) -> State {
-    let values = Param::ALL.map(|p| {
+fn state(e: &Engine, f: &Profile, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, wifi: &wifi::Watch, now: u64, epoch: u64) -> State {
+    let measured = |p| e.shown(p, now) != Shown::NotMeasured;
+    let places = f.places(measured);
+    let values = f.all().map(|p| {
+        let q = f.quantity(p);
         let (status, value, age_ms) = match e.shown(p, now) {
             Shown::NotMeasured => ("not_measured", None, None),
             Shown::Value(v) => ("valid", Some(v), None),
@@ -100,22 +106,37 @@ fn state(e: &Engine, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc
             Shown::Missing(Reason::Invalid) => ("invalid", None, None),
             Shown::Missing(Reason::TooOld) => ("too_old", None, None),
         };
-        let limit = |f: fn(Condition) -> Option<(Param, f32)>| e.rules().find_map(|r| f(r.condition).filter(|(q, _)| *q == p).map(|(_, l)| l));
-        Value { name: p.name().into(), unit: p.unit().into(), mdc: p.mdc(), status: status.into(), value, age_ms,
+        let limit = |of: fn(Condition) -> Option<(Param, f32)>| e.rules().find_map(|r| of(r.condition).filter(|(q, _)| *q == p).map(|(_, l)| l));
+        Value { name: q.name.clone(), unit: q.ucum.clone(), mdc: q.mdc, label: q.label.clone(), show: q.unit.clone(), thousands: q.thousands.clone(), decimals: q.decimals, tint: profile::colour(&q.tint).unwrap_or(0xffffff),
+            place: places.iter().position(|x| *x == Some(p)).map_or("", |i| ["main", "left", "right", "fourth"][i]).into(), number: f.number(p, measured), status: status.into(), value, age_ms,
             low: limit(|c| if let Condition::Below(p, l) = c { Some((p, l)) } else { None }), high: limit(|c| if let Condition::Above(p, l) = c { Some((p, l)) } else { None }) }
-    }).into();
+    }).collect();
     let alerts = e.alerts().into_iter().map(|a| {
         let (phase, since_ms) = match a.phase { Phase::Active { since } => ("active", since), Phase::Acknowledged { since } => ("acknowledged", since), Phase::Latched { since, .. } => ("latched", since), _ => ("", 0) };
-        Alert { id: a.rule.id, priority: prio(a.rule.priority), technical: a.rule.condition.kind() == Kind::Technical, phase: phase.into(), since_ms }
+        Alert { id: a.rule.id, text: f.alarm(a.rule.id, measured), priority: prio(a.rule.priority), technical: a.rule.condition.kind() == Kind::Technical, phase: phase.into(), since_ms }
     }).collect();
+    let scenario = sim.sim().map(|s| (s.scenario().id.clone(), s.scenario().name.clone()));
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
-        scenario: sim.scenario(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
+        scenario: scenario.as_ref().map(|s| s.0.clone()), scenario_name: scenario.map(|s| s.1), banner: f.banner.clone(), sweep: f.sweep.clone(), traces: f.traces.iter().map(|t| hub_ipc::TraceName { kind: t.kind.clone(), label: t.label.clone() }).collect(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
         audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensors: sim.sensors(now), notice: notice(hub_ipc::NOTICE) }
+}
+
+/// What somebody who changes a limit wants to know: which alarms come, and when.
+fn check(f: &Arc<Profile>) {
+    println!("{} quantities, {} rules", f.quantities.len(), f.rules.len());
+    for s in &f.simulator.scenarios {
+        let all: Vec<_> = hub_sim::alarms(f, &s.id, 300).into_iter().map(|(t, id)| format!("{id} {} at {t:.1} s", f.alarm(id, |_| false).en)).collect();
+        println!("{}: {}", s.id, if all.is_empty() { "no alarms".into() } else { all.join(", ") });
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1).cloned());
+    let read = |file: &str| std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| Profile::read(&t)).map(Arc::new).unwrap_or_else(|e| { eprintln!("{file}: {e}"); std::process::exit(1) });
+    if let Some(file) = opt("--check") { check(&read(&file)); return; }
+    // a profile that is there but cannot be used is never replaced by another one: its limits would be somebody else's
+    let f = match opt("--profile") { Some(p) => read(&p), None if std::fs::exists(PROFILE).unwrap_or(true) => read(PROFILE), None => Arc::new(Profile::read(profile::GREENHOUSE).expect("built in")) };
     std::fs::create_dir_all(DIR).expect(DIR);
     let (ui_l, ag_l) = (listen("ui.sock", 0o600), listen("agent.sock", 0o660));
     let vi_l = listen("view.sock", 0o600);
@@ -125,8 +146,8 @@ fn main() {
     let mut log = std::fs::File::options().create(true).append(true).open(opt("--log").unwrap_or("/var/log/imxcraft-alarms.log".into())).ok();
     let mut speaker = sound::Speaker::new(opt("--volume").and_then(|v| v.parse().ok()).unwrap_or(0.25));
     let epoch = mono();
-    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660))), Some("auto") => Feed::Auto { sim: Sim::new(1), adapter: external::External::new(listen("source.sock", 0o660)), live: false }, Some(o) => panic!("--source {o}") };
-    let mut engine = Engine::new(demo_rules(), Ageing::default());
+    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: external::External::new(listen("source.sock", 0o660), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
+    let mut engine = Engine::new(f.rules(), Ageing::default());
     let mut desk = desk::Desk::new();
     let mut history = History { rows: VecDeque::new() };
     let (mut uis, mut agents, mut views): (Vec<Peer>, Vec<Peer>, Vec<Peer>) = (vec![], vec![], vec![]);
@@ -146,7 +167,7 @@ fn main() {
         for i in feed.a().poll(now) {
             engine.input(&i);
             if let Input::Wave(w) = i {
-                let m = FromHub::Wave { kind: match w.kind { WaveKind::Ecg => "ecg", WaveKind::Ppg => "ppg", WaveKind::Resp => "resp", WaveKind::Light => "light" }.into(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
+                let m = FromHub::Wave { kind: f.traces[w.kind.0 as usize].kind.clone(), start_ms: w.start, period_us: w.period_us, seq: w.seq, samples: w.samples.iter().map(|v| (v.clamp(0.0, 1.0) * 1_000.0) as u16).collect() };
                 uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             }
         }
@@ -161,6 +182,7 @@ fn main() {
                 ToHub::PauseAudio => engine.pause_audio(who, now).map_err(|e| format!("{e:?}")),
                 ToHub::ResumeAudio => { engine.resume_audio(now); Ok(()) }
                 ToHub::Scenario { id } => feed.start(&id, now),
+                ToHub::NextScenario => feed.sim().map(|s| s.next(now)).ok_or("NotASimulator".into()),
                 ToHub::UseSimulator => if feed.simulator() { other = true; Ok(()) } else { Err("NoSensorInUse".into()) },
                 ToHub::AgentEnabled { on } => { desk.enable(on); note(now, format!("AgentEnabled {on}")); Ok(()) }
                 ToHub::DismissText => { desk.clear(); Ok(()) }
@@ -170,7 +192,7 @@ fn main() {
             changed = true;
             if let Err(why) = r { p.send(&FromHub::Refused { why }); }
         } }
-        if other { engine = Engine::new(demo_rules(), Ageing::default()); history.rows.clear(); changed = true; note(now, format!("Source is now {:?}, {}", feed.a().source(), feed.a().version())); }
+        if other { engine = Engine::new(f.rules(), Ageing::default()); history.rows.clear(); changed = true; note(now, format!("Source is now {:?}, {}", feed.a().source(), feed.a().version())); }
         // agents: everything that is not listed here is refused (AI-05)
         let mut shot = false;
         for p in &mut agents {
@@ -189,8 +211,9 @@ fn main() {
                     ToHub::Highlight { control } => desk.highlight(&control, now).map(|_| None),
                     ToHub::Propose { text } => desk.propose(&text, now).map(Some),
                     ToHub::Scenario { id } => feed.start(&id, now).map(|_| None),
-                    ToHub::GetRules => { p.send(&FromHub::Rules { rules: rules(&engine) }); Ok(None) }
-                    ToHub::GetTrend { name, seconds } => match Param::from_name(&name) { Some(q) => { let (step_s, buckets) = history.trend(q, seconds); p.send(&FromHub::Trend { name, step_s, buckets }); Ok(None) } None => Err("NoSuchMeasurement".into()) },
+                    ToHub::GetRules => { p.send(&FromHub::Rules { rules: rules(&engine, &f) }); Ok(None) }
+                    ToHub::GetScenarios => { p.send(&FromHub::Scenarios { scenarios: f.simulator.scenarios.iter().map(|s| hub_ipc::Scenario { id: s.id.clone(), name: s.name.clone(), shows: s.shows.clone() }).collect() }); Ok(None) }
+                    ToHub::GetTrend { name, seconds } => match f.find(&name) { Some(q) => { let (step_s, buckets) = history.trend(q, seconds); p.send(&FromHub::Trend { name, step_s, buckets }); Ok(None) } None => Err("NoSuchMeasurement".into()) },
                     ToHub::Shot => { shot = true; Ok(None) }
                     ToHub::Acknowledge { id } => engine.acknowledge(id, Actor::Agent, now).map(|_| None).map_err(|e| format!("{e:?}")),
                     ToHub::PauseAudio => engine.pause_audio(Actor::Agent, now).map(|_| None).map_err(|e| format!("{e:?}")),
@@ -212,15 +235,15 @@ fn main() {
         if now / 1_000 > prev / 1_000 {
             charge = battery(hub_ipc::BATTERY);
             if history.rows.len() == 3_600 { history.rows.pop_front(); }
-            history.rows.push_back(Param::ALL.map(|p| match engine.shown(p, now) { Shown::Value(v) | Shown::Questionable(v) => Some(v), _ => None }));
+            history.rows.push_back(f.all().map(|p| match engine.shown(p, now) { Shown::Value(v) | Shown::Questionable(v) => Some(v), _ => None }).collect());
         }
         prev = now;
         // a link that breaks or a value that loses its validity is told at once, not with the next regular message
-        let faults = Some((engine.link_up(), Param::ALL.map(|p| std::mem::discriminant(&engine.shown(p, now)))));
+        let faults = Some((engine.link_up(), f.all().map(|p| std::mem::discriminant(&engine.shown(p, now))).collect::<Vec<_>>()));
         if faults != told { told = faults; changed = true; }
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(state(&engine, &mut feed, &desk, &charge, &radio, now, epoch));
+            let m = FromHub::State(state(&engine, &f, &mut feed, &desk, &charge, &radio, now, epoch));
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }

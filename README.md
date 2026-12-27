@@ -7,8 +7,8 @@ binary per program, no GPU, no C toolchain on the build machine. Targets: i.MX7 
 i.MX53 (Cortex-A8). Early work: the image builder and the demo monitor run on a real i.MX7 board; the i.MX6ULL image has so far
 only been started in an emulator, and i.MX53 has not been tried.
 
-**This is not a medical device.** The demo monitor shows simulated data to exercise the platform. It has not been tested or
-approved for clinical use, and it claims no compliance with any standard.
+**This is a demonstration.** The monitor watches a greenhouse that does not exist, to exercise the platform. It has not been tested
+or approved for any use where a wrong or missing alarm could harm somebody, and it claims no compliance with any standard.
 
 i.MX is a trademark of NXP. This project is independent of NXP and not endorsed by it.
 
@@ -21,7 +21,8 @@ i.MX is a trademark of NXP. This project is independent of NXP and not endorsed 
 | `crates/` (others), `deploy/` | the demo monitor: alarm engine, simulator, screen, MCP server for AI agents |
 | [`sensors/pico-w`](sensors/pico-w/) | a wireless sensor in Rust, paired by showing its QR label to the hub's camera |
 | [`skills/`](skills/) | instructions with which an AI agent builds images, saves power, designs and checks screens |
-| [`docs/requirements.fi.md`](docs/requirements.fi.md) | background study for the monitor, in Finnish |
+| [`profiles/`](profiles/) | what the monitor measures: quantities, limits, texts, simulated scenarios, in one file |
+| [`docs/requirements.md`](docs/requirements.md) | the rules that the numbers in code and tests refer to |
 
 ## Build and run
 
@@ -46,7 +47,9 @@ touch, Slint's own display back ends.
 
 ## Demo monitor
 
-`sh deploy/deploy.sh root@board` builds and installs two services. **Simulated data, not for clinical use.**
+`sh deploy/deploy.sh root@board [profile.json]` builds and installs two services. Out of the box it is a greenhouse with simulated air, soil,
+humidity and light. **What is measured is not in the code:** another profile makes it another instrument, and `hubd --check profile.json` tells
+which alarms its scenarios give and when, on any computer.
 
 - `hubd` owns values, limits, alarm engine, alarm sound and log. It runs on without a screen, and raises an alarm if
   the screen stops answering for two seconds.
@@ -66,7 +69,7 @@ acknowledge or change an alarm. Touching the status row switches agents off and 
 
 `hubd --source external` takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.
 
-Crates: `vitals-core` (model and alarm engine, no dependencies), `vitals-sim` (repeatable patient), `hub-ipc` (messages),
+Crates: `hub-core` (model and alarm engine, no dependencies), `profile`, `hub-sim` (repeatable measurements), `hub-ipc` (messages),
 `panel` (display, touch, traces). Both services together with everything else on the board: 2.4 % of the two i.MX7
 cores during a high alarm, about 2 MB of memory. Not measured: delay from condition to sound, alarm lamp hardware.
 

@@ -12,7 +12,7 @@ mod level;
 mod tags;
 use att::{Link, Refusal};
 use hub_ipc::{DIR, FromSource, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
-use sensor_proto::{Label, Message, Quantity, Session, Trace, Validity};
+use sensor_proto::{Label, Message, Session, Validity};
 use std::{io::Read, os::unix::{fs::PermissionsExt, net::UnixListener, process::CommandExt}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc}, time::{Duration, Instant}};
 
 const W: usize = 640;
@@ -89,10 +89,10 @@ fn for_hub(seq: u32, age_ms: u16, m: &Message) -> FromSource {
     let age_ms = age_ms as u64;
     match m {
         Message::Value { what, validity, milli } => FromSource::Metric {
-            name: match what { Quantity::HeartRate => "HR", Quantity::SpO2 => "SpO2", Quantity::Light => "LUX" }.into(),
+            name: format!("#{what}"),
             value: matches!(validity, Validity::Valid | Validity::Questionable).then_some(*milli as f32 / 1_000.0),
             validity: match validity { Validity::Valid => "valid", Validity::Questionable => "questionable", Validity::Invalid => "invalid", Validity::SensorOff => "sensor_off" }.into(), age_ms },
-        Message::Wave { what, period_us, samples } => FromSource::Wave { kind: match what { Trace::Ppg => "ppg", Trace::Light => "light" }.into(), age_ms, period_us: *period_us, seq, samples: samples.to_vec() },
+        Message::Wave { what, period_us, samples } => FromSource::Wave { kind: format!("#{what}"), age_ms, period_us: *period_us, seq, samples: samples.to_vec() },
     }
 }
 
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!([at(0, 0), at(9, 9), at(10, 0), at(0, 10), at(PREVIEW_W - 1, PREVIEW_H - 1)], [vec![250; 3], vec![250; 3], vec![60; 3], vec![60; 3], vec![60; 3]]);
     }
     #[test] fn a_value_without_validity_is_no_value() {
-        let m = for_hub(1, 5, &Message::Value { what: Quantity::Light, validity: Validity::SensorOff, milli: 0 });
-        assert_eq!(m, FromSource::Metric { name: "LUX".into(), value: None, validity: "sensor_off".into(), age_ms: 5 });
+        let m = for_hub(1, 5, &Message::Value { what: sensor_proto::LIGHT, validity: Validity::SensorOff, milli: 0 });
+        assert_eq!(m, FromSource::Metric { name: "#5".into(), value: None, validity: "sensor_off".into(), age_ms: 5 });
     }
 }

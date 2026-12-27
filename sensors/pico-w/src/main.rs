@@ -18,7 +18,7 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::C
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
-use sensor_proto::{Message, Quantity, SAMPLES, Session, Trace, VERSION, Validity};
+use sensor_proto::{LIGHT, Message, SAMPLES, Session, VERSION, Validity};
 use static_cell::StaticCell;
 use trouble_host::prelude::*;
 
@@ -89,7 +89,7 @@ async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, 
             Ok(p) => p,
             Err(b) => {
                 SENSOR.store(false, Relaxed);
-                send(Instant::now(), Message::Value { what: Quantity::Light, validity: Validity::SensorOff, milli: 0 });
+                send(Instant::now(), Message::Value { what: LIGHT, validity: Validity::SensorOff, milli: 0 });
                 bus = b;
                 Timer::after_millis(1_000).await;
                 continue;
@@ -116,13 +116,13 @@ async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, 
                 if samples.is_empty() { first = at; }
                 let _ = samples.push(scale.put(lux));
                 sum += lux; count += 1;
-                if samples.len() == PACKET { send(first, Message::Wave { what: Trace::Light, period_us: WAVE_US, samples: core::mem::take(&mut samples) }); }
+                if samples.len() == PACKET { send(first, Message::Wave { what: LIGHT, period_us: WAVE_US, samples: core::mem::take(&mut samples) }); }
             }
             if n % 25 == 0 {
                 let validity = if count > 0 { Validity::Valid } else { Validity::Invalid };
                 let milli = if count > 0 { (sum / count as f32 * 1_000.0) as i32 } else { 0 };
                 MILLILUX.store(milli as u32, Relaxed);
-                send(at, Message::Value { what: Quantity::Light, validity, milli });
+                send(at, Message::Value { what: LIGHT, validity, milli });
                 (sum, count) = (0.0, 0);
             }
         }

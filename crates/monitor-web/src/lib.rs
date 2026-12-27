@@ -33,6 +33,7 @@ impl View {
                 self.skew = Some(skew);
                 s.mono_ms = (BASE as f64 + s.now_ms as f64 - skew) as u64;
                 self.heard = mono;
+                self.trace.know(&s);
                 self.last = s;
             }
             Ok(FromHub::Wave { kind, start_ms, period_us, samples, .. }) => self.trace.wave(&self.ui, &kind, start_ms, period_us, &samples, mono),
@@ -62,7 +63,7 @@ mod tests {
     use super::*;
     #[test] fn a_silent_hub_does_not_leave_its_values() {
         let mut v = View::new(true);
-        let s = |now: u64| format!(r#"{{"t":"state","now_ms":{now},"mono_ms":5,"source":"live","source_version":"x","hub_version":"x","scenario":null,"link":true,"values":[{{"name":"HR","unit":"/min","mdc":null,"status":"valid","value":72.0,"age_ms":null,"low":null,"high":null}}],"alerts":[],"sound":null,"lamp":null,"lamp_flashing":false,"audio_pause_left_s":null}}"#);
+        let s = |now: u64| format!(r#"{{"t":"state","now_ms":{now},"mono_ms":5,"source":"live","source_version":"x","hub_version":"x","scenario":null,"link":true,"values":[{{"name":"AIR","place":"main","unit":"Cel","mdc":null,"status":"valid","value":72.0,"age_ms":null,"low":null,"high":null}}],"alerts":[],"sound":null,"lamp":null,"lamp_flashing":false,"audio_pause_left_s":null}}"#);
         assert!(v.line(&s(90_000), 100.0) && !v.line("{}", 100.0));
         v.frame(200.0, 12, 0); let shown = v.rgba.clone();
         v.frame(1_800.0, 12, 0);

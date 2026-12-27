@@ -79,12 +79,12 @@ impl Wave {
     }
 }
 fn bump(p: f64, c: f64, w: f64) -> f64 { let d = (p - c) / w; (-d * d).exp() }
-fn ecg(t: f64) -> f32 {
+fn pulse(t: f64) -> f32 {
     let p = t / 0.833 % 1.0;
     (0.3 + 0.08 * bump(p, 0.18, 0.03) - 0.08 * bump(p, 0.265, 0.008) + 0.65 * bump(p, 0.29, 0.010) - 0.15 * bump(p, 0.315, 0.010) + 0.15 * bump(p, 0.52, 0.05)) as f32
 }
 fn ppg(t: f64) -> f32 { let p = (t / 0.833 + 0.7) % 1.0; (0.1 + 0.8 * bump(p, 0.3, 0.12) + 0.3 * bump(p, 0.6, 0.12)) as f32 }
-fn resp(t: f64) -> f32 { (0.5 + 0.4 * (t * std::f64::consts::TAU / 3.75).sin()) as f32 }
+fn slow(t: f64) -> f32 { (0.5 + 0.4 * (t * std::f64::consts::TAU / 3.75).sin()) as f32 }
 
 fn cpu() -> f64 {
     let mut r: libc::rusage = unsafe { std::mem::zeroed() };
@@ -109,9 +109,9 @@ fn main() {
     ui.show().unwrap();
     let mut ram = vec![Xrgb::default(); W * H];
     let mut waves = [
-        Wave { y: 516, h: 110, colour: 0x6fe08a, last: 0, prev: 0.3, f: ecg },
+        Wave { y: 516, h: 110, colour: 0x6fe08a, last: 0, prev: 0.3, f: pulse },
         Wave { y: 630, h: 80, colour: 0x9dbbff, last: 0, prev: 0.3, f: ppg },
-        Wave { y: 714, h: 80, colour: 0xf4f1ea, last: 0, prev: 0.5, f: resp },
+        Wave { y: 714, h: 80, colour: 0xf4f1ea, last: 0, prev: 0.5, f: slow },
     ];
     let (mut gaps, mut work, mut ui_ms) = (vec![], vec![], vec![]);
     let mut first = None;
@@ -127,9 +127,9 @@ fn main() {
         let sec = t as u64;
         if sec != last_sec {
             last_sec = sec;
-            ui.set_hr(format!("{}", 70 + sec * 7 % 9).into());
-            ui.set_spo2(format!("{}", 94 + sec * 5 % 6).into());
-            ui.set_resp(format!("{}", 14 + sec % 4).into());
+            ui.set_one(format!("{}", 70 + sec * 7 % 9).into());
+            ui.set_two(format!("{}", 94 + sec * 5 % 6).into());
+            ui.set_three(format!("{}", 14 + sec % 4).into());
             ui.set_clock(format!("{:02}:{:02}", sec / 60, sec % 60).into());
             ui.set_alarm(sec % 6 >= 3);
         }

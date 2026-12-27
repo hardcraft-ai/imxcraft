@@ -5,7 +5,7 @@ description: Change or add a view of the demo monitor in Slint so that values, a
 
 # Design screen
 
-Rules that the tests or the requirement list hold (`docs/requirements.fi.md`, UI, COL, TXT, TCH):
+Rules that the tests or the requirement list hold (`docs/requirements.md`, UI, COL):
 
 - Banner 0-72, status 72-128, alarms 130-226, values 230-485, trace or AI 488-648, buttons 651-796. Nothing ever covers values, alarms or buttons.
 - Filled red, yellow and cyan only in the alarm area. Green does not mean "well".
@@ -13,7 +13,7 @@ Rules that the tests or the requirement list hold (`docs/requirements.fi.md`, UI
 - Critical buttons 205 x 145 with 50 px between them, at most two in a row; others at least 94 x 94. Action on release.
 - A value reaches the screen only as `Reading` made from the hub's status. Missing is `-?-`, never an old number.
 - **Font sizes must be literals**: glyphs are rasterised at build time, and a computed size silently gives small text. Only characters in the B612 font appear (there is no greater-or-equal sign).
-- Every text in `Tr` in both languages. Leave 40 % room.
+- Names, units and alarm texts come from the profile (skill add-measurement); every other text stands in both languages where it is shown. Leave 40 % room.
 - The screen decides nothing about alarms.
 
 Look before you say it is done:

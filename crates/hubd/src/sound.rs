@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Alarm sounds (AUD-02..06), played by this process so that a crashed screen cannot silence them (AUD-01).
 use std::{io::Write, process::{Child, Command, Stdio}};
-use vitals_core::Priority;
+use hub_core::Priority;
 
 const RATE: f32 = 48_000.0;
 /// (pulse ms, gap ms, pulses, repeat ms)

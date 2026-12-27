@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "hub-sim"
+description = "Deterministic simulator of the profile's measurements, with its scenarios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hub-core = { path = "../hub-core" }
+profile = { path = "../profile" }

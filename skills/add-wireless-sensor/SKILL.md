@@ -8,9 +8,9 @@ description: Make or change a wireless Bluetooth sensor for the hub - the Rust p
 Read `sensors/pico-w/README.md` first (wiring, build, label, what pairing protects).
 
 ## Another measurement
-1. `crates/sensor-proto`: a number in `Quantity` (and `Trace` for a waveform). Never reuse a number. Run its tests.
+1. A number for the quantity, and one for its trace: `code` in the hub's profile. Never reuse a number.
 2. `sensors/pico-w`: a driver of its own file like `si1151.rs`, called from `measure_task`. No contact is `SensorOff`, a bad signal `Questionable`; never repeat the last good value.
-3. `crates/sensor-link`: the name in `for_hub`. A vital sign that hubd does not know yet: skill `add-vital-sign`.
+3. The hub needs only its profile: skill `add-measurement`.
 4. Build both ends; the Pico and the hub must be updated together when an existing message changes (then raise `VERSION`).
 
 ## A camera on another board

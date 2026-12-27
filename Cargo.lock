@@ -1532,6 +1532,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "hub-core"
+version = "0.1.0"
+
+[[package]]
 name = "hub-ipc"
 version = "0.1.0"
 dependencies = [
@@ -1549,14 +1553,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-sim"
+version = "0.1.0"
+dependencies = [
+ "hub-core",
+ "profile",
+]
+
+[[package]]
 name = "hubd"
 version = "0.1.0"
 dependencies = [
+ "hub-core",
  "hub-ipc",
+ "hub-sim",
  "libc",
+ "profile",
  "serde_json",
- "vitals-core",
- "vitals-sim",
 ]
 
 [[package]]
@@ -3358,6 +3371,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "profile"
+version = "0.1.0"
+dependencies = [
+ "hub-core",
+ "hub-ipc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4801,17 +4824,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vitals-core"
-version = "0.1.0"
-
-[[package]]
-name = "vitals-sim"
-version = "0.1.0"
-dependencies = [
- "vitals-core",
-]
 
 [[package]]
 name = "vtable"

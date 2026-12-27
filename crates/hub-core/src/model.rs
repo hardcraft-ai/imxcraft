@@ -5,26 +5,9 @@ use alloc::{string::String, vec::Vec};
 /// Milliseconds on a monotonic clock, never wall-clock time (DAT-05).
 pub type Ms = u64;
 
+/// A quantity: its place in the profile's list. What it is called and means, the profile knows; the engine has no need to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Param { HeartRate, SpO2, /// The same from another sensor, at another place on the body.
-    SpO2Second, RespRate, Temperature, /// Not a vital sign: what a light sensor sees.
-    Light }
-
-impl Param {
-    pub const ALL: [Param; 6] = [Param::HeartRate, Param::SpO2, Param::SpO2Second, Param::RespRate, Param::Temperature, Param::Light];
-    pub fn name(self) -> &'static str {
-        match self { Param::HeartRate => "HR", Param::SpO2 => "SpO2", Param::SpO2Second => "SpO2 2", Param::RespRate => "RESP", Param::Temperature => "TEMP", Param::Light => "LUX" }
-    }
-    pub fn from_name(n: &str) -> Option<Param> { Self::ALL.into_iter().find(|p| p.name() == n) }
-    /// UCUM code (MOD-06).
-    pub fn unit(self) -> &'static str {
-        match self { Param::HeartRate | Param::RespRate => "/min", Param::SpO2 | Param::SpO2Second => "%", Param::Temperature => "Cel", Param::Light => "lx" }
-    }
-    /// IEEE 11073-10101 code where it has been confirmed (MOD-05).
-    pub fn mdc(self) -> Option<u32> {
-        match self { Param::HeartRate => Some(147842), Param::SpO2 | Param::SpO2Second => Some(150456), Param::RespRate => Some(151578), Param::Temperature | Param::Light => None }
-    }
-}
+pub struct Param(pub u8);
 
 /// Where data comes from; set by the source adapter, never by the user interface (MOD-04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +52,9 @@ impl Metric {
     }
 }
 
+/// A trace: its place in the profile's list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WaveKind { Ecg, Ppg, Resp, Light }
+pub struct WaveKind(pub u8);
 
 /// Consecutive samples, scaled 0..1 for display. A jump in `seq` is a gap and must be drawn as one (DAT-07).
 #[derive(Clone, Debug, PartialEq)]

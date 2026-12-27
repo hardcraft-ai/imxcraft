@@ -1,12 +1,15 @@
 # imxCraft
 
 Development platform for small instruments on i.MX boards with Debian, and a demo monitor on top of it. Read `README.md`
-first; `docs/requirements.fi.md` (Finnish) is the specification, and its numbers (ALM-07, UI-02 ...) appear in code and tests.
+first; `docs/requirements.md` is the specification, and its numbers (ALM-07, UI-02 ...) appear in code and tests.
 
 ## Rules that must not be broken
 
-- **Not a medical device.** Banner on every screen, simulated or test data, no claim of compliance with a standard.
-- The alarm engine (`vitals-core`) has no dependencies and no `unsafe`. The screen computes no alarms.
+- **A demonstration, and a neutral one.** Banner on every screen, no claim of compliance with a standard. Examples, tests and pictures here measure
+  a greenhouse or a workbench, never a person: nobody should build a health monitor from this and trust it.
+- No program knows a quantity by name. Names, units, limits, texts and scenarios are in the profile (`profiles/greenhouse.json`, crate `profile`); a private
+  instrument keeps its own profile in its own repository.
+- The alarm engine (`hub-core`) has no dependencies and no `unsafe`. The screen computes no alarms.
 - An AI agent can never silence, pause, acknowledge or change an alarm. Three layers hold this: no such tool in `mcpd`, refusal in
   `hubd`, refusal in the engine. Do not weaken one because the others exist. A new tool changes the test `only_the_allowed_tools_exist` on purpose.
 - A value without validity and age does not reach the screen. Never fill a gap with the last value.
@@ -20,8 +23,9 @@ first; `docs/requirements.fi.md` (Finnish) is the specification, and its numbers
 
 | Crate | Does |
 |---|---|
-| `vitals-core` | model, validity, alarm state machine |
-| `vitals-sim` | repeatable patient and scenarios |
+| `hub-core` | model, validity, alarm state machine |
+| `profile` | what is measured: reads and checks the profile file, gives rules, texts and places on the screen |
+| `hub-sim` | repeatable measurements and scenarios of a profile |
 | `hub-ipc` | messages: `ui.sock`, `agent.sock`, `source.sock`, `view.sock` (looks only) |
 | `hubd` | owns values, alarms, sound, log |
 | `panel` | framebuffer, touch, traces without a GPU |

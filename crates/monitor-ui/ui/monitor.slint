@@ -5,53 +5,38 @@ import "../../../fonts/B612-Bold.ttf";
 
 export global Tr {
     in property <bool> fi: true;
-    in property <bool> two; // two sensors measure SpO₂
-    public pure function alarm(id: int) -> string {
-        if (id == 1) { return fi ? "Syke matala" : "Heart rate low"; }
-        if (id == 2) { return fi ? "Syke korkea" : "Heart rate high"; }
-        if (id == 3) { return (two ? "SpO₂ #1" : "SpO₂") + (fi ? " matala" : " low"); }
-        if (id == 6) { return fi ? "SpO₂ #2 matala" : "SpO₂ #2 low"; }
-        if (id == 4) { return fi ? "Hengitys harva" : "Resp. rate low"; }
-        if (id == 5) { return fi ? "Hengitys tiheä" : "Resp. rate high"; }
-        if (id == 10) { return fi ? "Syke: ei mittausta" : "HR: no reading"; }
-        if (id == 11) { return (two ? "SpO₂ #1" : "SpO₂") + (fi ? ": ei mittausta" : ": no reading"); }
-        if (id == 14) { return fi ? "SpO₂ #2: ei mittausta" : "SpO₂ #2: no reading"; }
-        if (id == 12) { return fi ? "Hengitys: ei mittausta" : "RESP: no reading"; }
-        if (id == 13) { return fi ? "Lämpö: ei mittausta" : "TEMP: no reading"; }
-        if (id == 20) { return fi ? "Radioyhteys poikki" : "Radio link lost"; }
-        if (id == 21) { return fi ? "Näyttö ei vastannut" : "Screen did not answer"; }
-        return (fi ? "Hälytys " : "Alarm ") + id;
-    }
 }
 global Ink {
     out property <color> paper: #1f1812; out property <color> text: #f2e8d8; out property <color> second: #c4b5a0;
 }
-export struct Reading { value: string, status: string, age: string, limits: string }
+// Labels, units and alarms come from the hub's profile: signs that no text in this file has must stand here, or they are not drawn.
+export global Signs { out property <string> all: "°₀₁₂₃₄₅₆₇₈₉·±×÷‰µ²³→≈–−ÅÄÖåäö"; }
+export struct Reading { value: string, status: string, age: string, limits: string, label: string, unit: string, tint: color }
 
 component Small inherits Text { font-size: 26px; color: Ink.second; }
 
 component Tile inherits Rectangle {
-    in property <Reading> r; in property <string> label; in property <string> unit; in property <color> tint; in property <bool> main;
+    in property <Reading> r; in property <bool> main;
     property <bool> live: r.status == "valid" || r.status == "questionable";
-    property <color> c: live ? tint : Ink.second;
+    property <color> c: live ? r.tint : Ink.second;
     property <length> side: root.main ? 364px : 158px;
     // a value that is no longer current is dimmed and carries its age; a missing one is never a number (DAT-02, DAT-03)
     if root.main: Text { x: 6px; y: 4px; height: 150px; vertical-alignment: center; text: root.r.value; font-size: 186px; font-weight: 700; color: root.c; }
     if !root.main: Text { x: 6px; y: 0; height: 96px; vertical-alignment: center; text: root.r.value; font-size: 83px; font-weight: 700; color: root.c; }
-    if root.main: Text { x: root.side; y: 14px; text: root.label; font-size: 33px; font-weight: 700; color: root.tint; }
-    if !root.main: Text { x: root.side; y: 8px; text: root.label; font-size: 26px; font-weight: 700; color: root.tint; }
-    Small { x: root.side; y: root.main ? 58px : 38px; text: root.unit; }
+    if root.main: Text { x: root.side; y: 14px; text: root.r.label; font-size: 33px; font-weight: 700; color: root.r.tint; }
+    if !root.main: Text { x: root.side; y: 8px; text: root.r.label; font-size: 26px; font-weight: 700; color: root.r.tint; }
+    Small { x: root.side; y: root.main ? 58px : 38px; text: root.r.unit; }
     Small { x: root.side; y: root.main ? 110px : 68px; color: root.r.age != "" ? Ink.text : Ink.second;
         text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; }
 }
-// half the width, the number under its name: when two saturations need the lower row
+// half the width, the number under its name: when there are four values
 component Half inherits Rectangle {
-    in property <Reading> r; in property <string> label; in property <string> unit; in property <color> tint;
+    in property <Reading> r;
     property <bool> live: r.status == "valid" || r.status == "questionable";
-    name := Text { x: 10px; y: 2px; text: root.label; font-size: 26px; font-weight: 700; color: root.tint; }
-    Small { x: name.x + name.width + 6px; y: 2px; text: root.unit; }
+    name := Text { x: 10px; y: 2px; text: root.r.label; font-size: 26px; font-weight: 700; color: root.r.tint; }
+    Small { x: name.x + name.width + 6px; y: 2px; text: root.r.unit; }
     Small { x: 134px; y: 2px; width: 100px; horizontal-alignment: right; text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; color: root.r.age != "" ? Ink.text : Ink.second; }
-    Text { x: 6px; y: 30px; height: 122px; vertical-alignment: center; text: root.r.value; font-size: 112px; font-weight: 700; color: root.live ? root.tint : Ink.second; }
+    Text { x: 6px; y: 30px; height: 122px; vertical-alignment: center; text: root.r.value; font-size: 112px; font-weight: 700; color: root.live ? root.r.tint : Ink.second; }
 }
 component Button inherits Rectangle {
     in property <string> top; in property <string> bottom; in property <bool> on: true; in property <bool> pointed;
@@ -65,14 +50,14 @@ component Button inherits Rectangle {
 
 export component Monitor inherits Window {
     width: 480px; height: 800px; background: Ink.paper; default-font-family: "B612";
-    in property <Reading> hr; in property <Reading> spo2; in property <Reading> spo2-second; in property <Reading> resp;
+    in property <Reading> main; in property <Reading> left; in property <Reading> right; in property <Reading> fourth; in property <bool> four;
+    in property <string> banner; in property <string> sweep; in property <string> alarm-text;
     in property <string> clock; in property <string> scenario; in property <bool> beat; in property <bool> hub-ok: true; in property <string> source: "sim";
     in property <int> alarm-id; in property <string> priority; in property <string> phase; in property <int> more; in property <bool> blink-on: true;
     in property <int> pause-left;
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
     in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text; in property <string> notice;
-    // light takes the large tile as long as there is no heart rate
-    in property <bool> light; in property <string> light-unit; in property <string> trace: "ecg";
+    in property <string> trace;
     in property <bool> pairing; in property <string> pair-phase; in property <image> pair-picture; in property <bool> pair-seen;
     callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
@@ -80,11 +65,11 @@ export component Monitor inherits Window {
     Rectangle { y: 0; height: 72px; background: #3b3f5c;
         Text { y: 5px; width: 100%; horizontal-alignment: center; font-size: 26px; color: white;
             text: root.source == "sim" ? (Tr.fi ? "DEMO – SIMULOITU DATA" : "DEMO – SIMULATED DATA") : root.source == "replay" ? (Tr.fi ? "DEMO – TALLENNETTU DATA" : "DEMO – RECORDED DATA") : (Tr.fi ? "DEMO – ANTURIDATA" : "DEMO – SENSOR DATA"); }
-        Text { y: 36px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "EI KLIINISEEN KÄYTTÖÖN" : "NOT FOR CLINICAL USE"; font-size: 26px; color: white; }
+        Text { y: 36px; width: 100%; horizontal-alignment: center; text: root.banner; font-size: 26px; color: white; }
         TouchArea { clicked => { root.next-scenario(); } }
     }
     Small { x: 10px; y: 70px; text: "DEMO-0001"; color: Ink.text; }
-    Small { x: 170px; y: 70px; text: root.scenario; }
+    Small { x: 170px; y: 70px; width: 150px; overflow: elide; text: root.scenario; }
     // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
     // bright: connected; dim: allowed, nobody there; struck through: switched off
     Small { x: 326px; y: 70px; text: "AI"; color: root.ai-on && root.ai-here ? #a99be8 : #8a7b69; }
@@ -113,7 +98,7 @@ export component Monitor inherits Window {
         background: !root.hub-ok ? #b00020 : self.filled ? root.field : Ink.paper;
         property <color> ink: !root.hub-ok ? white : self.filled ? root.letters : white;
         Text { x: 14px; y: 8px; font-size: 33px; font-weight: 700; color: parent.ink;
-            text: !root.hub-ok ? (Tr.fi ? "!!! Ei mittaustietoa" : "!!! No data") : (root.priority == "high" ? "!!! " : root.priority == "medium" ? "!! " : "! ") + Tr.alarm(root.alarm-id); }
+            text: !root.hub-ok ? (Tr.fi ? "!!! Ei mittaustietoa" : "!!! No data") : (root.priority == "high" ? "!!! " : root.priority == "medium" ? "!! " : "! ") + (root.alarm-text != "" ? root.alarm-text : (Tr.fi ? "Hälytys " : "Alarm ") + root.alarm-id); }
         Text { x: 14px; y: 56px; font-size: 26px; color: parent.ink;
             text: !root.hub-ok ? (Tr.fi ? "Mittausprosessi ei vastaa" : "Measuring process is silent")
                 : (root.phase == "acknowledged" ? (Tr.fi ? "✓ Kuitattu" : "✓ Acknowledged") : root.phase == "latched" ? (Tr.fi ? "Päättyi, kuittaa nähdyksi" : "Ended, confirm as seen") : root.priority == "high" ? (Tr.fi ? "Korkea" : "High") : root.priority == "medium" ? (Tr.fi ? "Keskitaso" : "Medium") : (Tr.fi ? "Matala" : "Low"))
@@ -121,16 +106,15 @@ export component Monitor inherits Window {
     }
     if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
 
-    if !Tr.two: Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
-    Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: Tr.two ? "% #1" : "%"; tint: #9dbbff; }
-    if Tr.two: Half { x: 0; y: 230px; width: 240px; height: 155px; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
-    if Tr.two: Half { x: 240px; y: 230px; width: 240px; height: 155px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
-    if Tr.two: Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.spo2-second; label: "SpO₂"; unit: "% #2"; tint: #9dbbff; }
-    if !Tr.two: Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
-    Small { x: 10px; y: 489px; text: root.trace == "ppg" ? "Pleth" : root.trace == "light" ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
+    if !root.four: Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.main; }
+    if root.four: Half { x: 0; y: 230px; width: 240px; height: 155px; r: root.main; }
+    if root.four: Half { x: 240px; y: 230px; width: 240px; height: 155px; r: root.right; }
+    Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.left; }
+    Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.four ? root.fourth : root.right; }
+    Small { x: 10px; y: 489px; text: root.trace; color: #6fe08a; }
     Small { x: 130px; y: 489px; width: 180px; horizontal-alignment: center; text: Tr.fi ? "+ Anturi" : "+ Sensor"; color: Ink.text; }
     TouchArea { x: 0; y: 488px; width: 480px; height: 160px; clicked => { root.pair(true); } }
-    Small { x: 330px; y: 489px; text: Tr.fi ? "12,5 mm/s" : "12.5 mm/s"; }
+    Small { x: 330px; y: 489px; text: root.sweep; }
     // y 520–647: trace, drawn outside Slint
 
     // The agent has only the trace area: values, alarms and buttons stay uncovered (UI-02, AI-13).

@@ -9,8 +9,6 @@ use panel::{Backlight, Screen, TouchPanel, local_time, monotonic_ms};
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 
-const SCENARIOS: [&str; 6] = ["stable", "desaturation", "tachycardia", "sensor-off", "radio-loss", "noisy"];
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1).cloned());
@@ -44,9 +42,7 @@ fn main() {
     ui.on_acknowledge(move || a.borrow_mut().push(ToHub::Acknowledge { id: w.unwrap().get_alarm_id() as u16 }));
     let (a, w) = (asked.clone(), ui.as_weak());
     ui.on_audio(move || a.borrow_mut().push(if w.unwrap().get_pause_left() > 0 { ToHub::ResumeAudio } else { ToHub::PauseAudio }));
-    let next = Rc::new(RefCell::new(0));
-    let (a, n) = (asked.clone(), next.clone());
-    ui.on_next_scenario(move || a.borrow_mut().push(ToHub::Scenario { id: SCENARIOS[(*n.borrow() + 1) % SCENARIOS.len()].into() }));
+    let a = asked.clone(); ui.on_next_scenario(move || a.borrow_mut().push(ToHub::NextScenario));
 
     // the switch answers with a word, for the row it is on is small
     let switched = Rc::new(RefCell::new(None::<(bool, u64)>));
@@ -85,7 +81,7 @@ fn main() {
             for m in asked.borrow_mut().drain(..) { h.send(&m); }
             if mono - alive > 500 { alive = mono; h.send(&ToHub::Alive); }
             for m in h.receive::<FromHub>() { match m {
-                FromHub::State(s) => { heard = mono; last = s; }
+                FromHub::State(s) => { heard = mono; trace.know(&s); last = s; }
                 FromHub::Wave { kind, start_ms, period_us, samples, .. } => trace.wave(&ui, &kind, start_ms, period_us, &samples, mono),
                 FromHub::TakeShot => shot = true,
                 _ => {}
@@ -96,7 +92,6 @@ fn main() {
         let ok = heard != 0 && mono - heard < 1_500;
         if !ok { silent(&mut last); }
         *waiting.borrow_mut() = last.agent.proposal.as_ref().map_or(0, |p| p.id);
-        *next.borrow_mut() = SCENARIOS.iter().position(|s| Some(*s) == last.scenario.as_deref()).unwrap_or(0);
 
         ui.set_hub_ok(ok || (heard == 0 && mono - tried < 400));
         show(&ui, &last, mono, local_time(), fi);

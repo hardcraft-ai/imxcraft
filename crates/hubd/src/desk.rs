@@ -47,9 +47,9 @@ impl Desk {
 mod tests {
     use super::*;
     #[test] fn proposal_needs_a_person_and_expires() {
-        let mut d = Desk::new(); let id = d.propose("Patient  moved", 0).unwrap();
+        let mut d = Desk::new(); let id = d.propose("Door  opened", 0).unwrap();
         assert!(d.propose("second", 1).is_err()); assert_eq!(d.decide(id + 1, "accepted"), None);
-        assert_eq!(d.decide(id, "accepted").as_deref(), Some("Patient moved"));
+        assert_eq!(d.decide(id, "accepted").as_deref(), Some("Door opened"));
         d.propose("x", 0).unwrap(); d.tick(60_001); assert_eq!(d.view.decided.as_ref().unwrap().1, "expired");
     }
     #[test] fn text_is_bounded_and_switching_off_clears_it() {

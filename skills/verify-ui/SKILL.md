@@ -7,7 +7,7 @@ description: Check the demo monitor as a whole after a change - unit and state-m
 
 1. `cargo test --workspace` (tests carry requirement numbers in their names).
 2. `sh deploy/deploy.sh root@$IMX_BOARD`, then `python3 deploy/mcp-check.py $IMX_BOARD`: every tool, and what must be refused.
-3. On the board, `hubctl scenario X; hubctl watch 60` for tachycardia, desaturation, sensor-off, radio-loss. Expect exactly the alarms listed in skill run-demo-scenario.
+3. On the board, `hubctl scenario X; hubctl watch 60` for every scenario. Expect exactly the alarms that `hubd --check` lists for the board's profile.
 4. Frozen screen: `systemctl kill -s STOP monitor-ui`. Alarm 21 within 3 s and sound; then `-s CONT`.
 5. Killed hub: `systemctl stop hubd`. The screen says "no data" within 2 s and shows no numbers. Start it again.
 6. `hubctl ack 2` during an alarm must print `refused: NotAtDevice`.

@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Measurements from separate adapter programs over `source.sock` (HAL-01), one connection for each sensor.
 use hub_ipc::{FromHub, FromSource, Peer, SOURCE_PROTOCOL};
-use std::{collections::HashMap, os::unix::net::UnixListener};
-use vitals_core::*;
+use hub_core::*;
+use profile::Profile;
+use std::{collections::HashMap, os::unix::net::UnixListener, sync::Arc};
 
 pub const MOST: usize = 4;
 /// An adapter that has gone is waited for this long; after that a new sensor takes its place.
 const WAIT_MS: Ms = 180_000;
 
-struct One { peer: Option<Peer>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, down: Ms, last: [Option<(u32, Ms)>; 4], heard: Option<(Ms, hub_ipc::Sensor)> }
+struct One { peer: Option<Peer>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, down: Ms, last: HashMap<u8, (u32, Ms)>, heard: Option<(Ms, hub_ipc::Sensor)> }
 pub struct External {
-    listener: UnixListener, all: Vec<One>, link: bool,
+    profile: Arc<Profile>, listener: UnixListener, all: Vec<One>, link: bool,
     /// Which sensor a measurement or a trace is taken from: the first that gives it, until its link breaks.
     giver: HashMap<String, Option<String>>,
-    /// Oxygen saturation is measured at two places at a time. Each sensor keeps its number until it is let go: the values of two places are never mixed.
-    spo2: [Option<Option<String>>; 2],
+    /// Quantities that two sensors may measure at a time, at two places. Each sensor keeps its number until it is let go: the values of two places are never mixed.
+    pairs: HashMap<Param, Pair>,
 }
+type Pair = [Option<Option<String>>; 2];
 impl External {
-    pub fn new(listener: UnixListener) -> Self { External { listener, all: vec![], link: true, giver: HashMap::new(), spo2: [None, None] } }
+    pub fn new(listener: UnixListener, profile: Arc<Profile>) -> Self { External { profile, listener, all: vec![], link: true, giver: HashMap::new(), pairs: HashMap::new() } }
     /// An adapter has said hello and is still there.
     pub fn ready(&self) -> bool { self.all.iter().any(|o| o.greeted && o.peer.is_some()) }
     /// A level that nobody has told for ten seconds is not known.
@@ -27,17 +29,17 @@ impl External {
             Some(hub_ipc::Sensor { dbm: s.dbm.filter(|_| o.link && now - at < 10_000), link: o.link, given_up: o.given_up, ..s })
         }).collect()
     }
-    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.spo2 = [None, None]; self.link = true; }
+    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.pairs.clear(); self.link = true; }
 }
 /// May `id` give `what`? A sensor that is silent loses its place to another one.
 fn gives(giver: &mut HashMap<String, Option<String>>, silent: &[Option<String>], what: &str, id: &Option<String>) -> bool {
     match giver.get(what) { Some(g) if g != id && !silent.contains(g) => false, _ => { giver.insert(what.into(), id.clone()); true } }
 }
-/// The number of `id` among the two saturations: its own, or the first that is free.
-fn place(spo2: &mut [Option<Option<String>>; 2], id: &Option<String>) -> Option<usize> {
-    if let Some(i) = spo2.iter().position(|s| s.as_ref() == Some(id)) { return Some(i); }
-    let i = spo2.iter().position(|s| s.is_none())?;
-    spo2[i] = Some(id.clone());
+/// The number of `id` among the two: its own, or the first that is free.
+fn place(pair: &mut Pair, id: &Option<String>) -> Option<usize> {
+    if let Some(i) = pair.iter().position(|s| s.as_ref() == Some(id)) { return Some(i); }
+    let i = pair.iter().position(|s| s.is_none())?;
+    pair[i] = Some(id.clone());
     Some(i)
 }
 impl Adapter for External {
@@ -46,13 +48,13 @@ impl Adapter for External {
     fn poll(&mut self, now: Ms) -> Vec<Input> {
         let mut out = vec![];
         while let Ok((s, _)) = self.listener.accept() {
-            if let Ok(p) = Peer::new(s) && self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, down: now, last: [None; 4], heard: None }); }
+            if let Ok(p) = Peer::new(s) && self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, down: now, last: HashMap::new(), heard: None }); }
         }
         let mut came = vec![];
         let silent: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.link).map(|o| o.id.clone()).collect();
         let mut room = MOST.saturating_sub(self.all.iter().filter(|o| o.greeted && !o.given_up).count());
         let known: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.given_up).map(|o| o.id.clone()).collect();
-        for s in &mut self.spo2 { if s.as_ref().is_some_and(|s| !known.contains(s)) { *s = None; } }
+        for s in self.pairs.values_mut().flatten() { if s.as_ref().is_some_and(|s| !known.contains(s)) { *s = None; } }
         for (i, o) in self.all.iter_mut().enumerate() {
             let Some(p) = &mut o.peer else { continue };
             for m in p.receive::<FromSource>() {
@@ -67,21 +69,21 @@ impl Adapter for External {
                     FromSource::GivenUp => { if o.link { o.down = now; } o.link = false; o.given_up = true; }
                     FromSource::Sensor(s) => o.heard = Some((now, s)),
                     FromSource::Metric { name, value, validity, age_ms } => {
-                        // which of the two saturations it is, the hub decides
-                        let Some(mut param) = Param::from_name(&name).filter(|p| *p != Param::SpO2Second) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
-                        if param == Param::SpO2 { match place(&mut self.spo2, &o.id) { Some(0) => {} Some(_) => param = Param::SpO2Second, None => continue } }
-                        else if !gives(&mut self.giver, &silent, &name, &o.id) { continue; }
+                        // which of two sensors of the same quantity it is, the hub decides
+                        let Some(mut param) = self.profile.told(&name).filter(|p| !self.profile.is_second(*p)) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
+                        if let Some(second) = self.profile.second(param) { match place(self.pairs.entry(param).or_default(), &o.id) { Some(0) => {} Some(_) => param = second, None => continue } }
+                        else if !gives(&mut self.giver, &silent, &self.profile.quantity(param).name, &o.id) { continue; }
                         let validity = match (validity.as_str(), value) { ("sensor_off", _) => Validity::SensorOff, ("valid", Some(_)) => Validity::Valid, ("questionable", Some(_)) => Validity::Questionable, _ => Validity::Invalid };
                         out.push(Input::Metric(Metric { param, value: value.unwrap_or(f32::NAN), validity, at: now.saturating_sub(age_ms), source: Source::Live }));
                     }
                     FromSource::Wave { kind, age_ms, period_us, seq, samples } => {
-                        let Some(k) = ["ecg", "ppg", "resp", "light"].iter().position(|n| *n == kind) else { continue };
-                        if !gives(&mut self.giver, &silent, &kind, &o.id) { continue; }
+                        let Some(k) = self.profile.trace(&kind) else { p.send(&FromHub::Refused { why: format!("unknown trace {kind}") }); continue };
+                        if !gives(&mut self.giver, &silent, &format!("~{}", k.0), &o.id) { continue; }
                         // consecutive packets are joined by sample count, which removes the jitter of their arrival
                         let arrived = now.saturating_sub(age_ms);
-                        let start = match o.last[k] { Some((s, end)) if seq == s.wrapping_add(1) && end.abs_diff(arrived) < 200 => end, _ => arrived };
-                        o.last[k] = Some((seq, start + samples.len() as u64 * period_us as u64 / 1_000));
-                        out.push(Input::Wave(WaveChunk { kind: [WaveKind::Ecg, WaveKind::Ppg, WaveKind::Resp, WaveKind::Light][k], start, period_us, seq, samples: samples.iter().map(|v| *v as f32 / 1_000.0).collect() }));
+                        let start = match o.last.get(&k.0) { Some(&(s, end)) if seq == s.wrapping_add(1) && end.abs_diff(arrived) < 200 => end, _ => arrived };
+                        o.last.insert(k.0, (seq, start + samples.len() as u64 * period_us as u64 / 1_000));
+                        out.push(Input::Wave(WaveChunk { kind: k, start, period_us, seq, samples: samples.iter().map(|v| *v as f32 / 1_000.0).collect() }));
                     }
                 }
             }
@@ -110,7 +112,7 @@ mod tests {
         fn new(n: &str) -> Rig {
             let path = std::env::temp_dir().join(format!("imx-{n}-{}", std::process::id())); let _ = std::fs::remove_file(&path);
             let l = UnixListener::bind(&path).unwrap(); l.set_nonblocking(true).unwrap();
-            Rig { x: External::new(l), path, now: 1_000 }
+            Rig { x: External::new(l, Arc::new(Profile::read(profile::GREENHOUSE).unwrap())), path, now: 1_000 }
         }
         fn sensor(&mut self, id: &str) -> UnixStream { let mut s = UnixStream::connect(&self.path).unwrap(); writeln!(s, r#"{{"t":"hello","protocol":1,"name":"x","version":"1","sensor":"{id}"}}"#).unwrap(); s }
         fn poll(&mut self, ms: Ms) -> (Vec<f32>, Vec<bool>) {
@@ -122,7 +124,9 @@ mod tests {
     }
     impl Drop for Rig { fn drop(&mut self) { let _ = std::fs::remove_file(&self.path); } }
     fn says(s: &mut UnixStream, l: &str) { writeln!(s, "{l}").unwrap(); }
-    const HR: &str = r#"{"t":"metric","name":"HR","value":70,"validity":"valid"}"#;
+    const SOIL: Param = Param(1);
+    const SOIL2: Param = Param(2);
+    const AIR: &str = r#"{"t":"metric","name":"AIR","value":70,"validity":"valid"}"#;
 
     #[test] fn either_link_that_breaks_is_told_and_one_does_not_hide_the_other() {
         let mut r = Rig::new("two"); let (mut a, _b) = (r.sensor("A"), r.sensor("B"));
@@ -133,32 +137,32 @@ mod tests {
     }
     #[test] fn a_measurement_comes_from_one_sensor_until_that_one_is_silent() {
         let mut r = Rig::new("giver"); let (mut a, mut b) = (r.sensor("A"), r.sensor("B")); r.poll(20);
-        says(&mut a, HR); r.poll(20);
-        says(&mut b, &HR.replace("70", "90")); assert!(r.poll(20).0.is_empty());
+        says(&mut a, AIR); r.poll(20);
+        says(&mut b, &AIR.replace("70", "90")); assert!(r.poll(20).0.is_empty());
         says(&mut a, r#"{"t":"link","up":false}"#); r.poll(20);
-        says(&mut b, &HR.replace("70", "90")); assert_eq!(r.poll(20).0, [90.0]);
+        says(&mut b, &AIR.replace("70", "90")); assert_eq!(r.poll(20).0, [90.0]);
     }
-    #[test] fn two_saturations_keep_their_numbers_and_are_never_mixed() {
-        let mut r = Rig::new("spo2"); let (mut a, mut b, mut c) = (r.sensor("A"), r.sensor("B"), r.sensor("C")); r.poll(20);
-        let says_o2 = |s: &mut UnixStream, v: u32| says(s, &HR.replace("HR", "SpO2").replace("70", &v.to_string()));
+    #[test] fn two_of_a_kind_keep_their_numbers_and_are_never_mixed() {
+        let mut r = Rig::new("soil"); let (mut a, mut b, mut c) = (r.sensor("A"), r.sensor("B"), r.sensor("C")); r.poll(20);
+        let says_soil = |s: &mut UnixStream, v: u32| says(s, &AIR.replace("AIR", "SOIL").replace("70", &v.to_string()));
         let got = |r: &mut Rig| { r.now += 20; r.x.poll(r.now).iter().filter_map(|i| if let Input::Metric(m) = i { Some((m.param, m.value as u32)) } else { None }).collect::<Vec<_>>() };
-        says_o2(&mut a, 97); got(&mut r);
-        says_o2(&mut b, 93); says_o2(&mut c, 80); assert_eq!(got(&mut r), [(Param::SpO2Second, 93)]);
+        says_soil(&mut a, 97); got(&mut r);
+        says_soil(&mut b, 93); says_soil(&mut c, 80); assert_eq!(got(&mut r), [(SOIL2, 93)]);
         // the first is silent: its place stays empty
         says(&mut a, r#"{"t":"link","up":false}"#); r.poll(20);
-        says_o2(&mut b, 92); says_o2(&mut c, 80); assert_eq!(got(&mut r), [(Param::SpO2Second, 92)]);
+        says_soil(&mut b, 92); says_soil(&mut c, 80); assert_eq!(got(&mut r), [(SOIL2, 92)]);
         // given up: a new one gets its number, with its very first word
         says(&mut a, r#"{"t":"given_up"}"#); drop((a, c)); r.poll(20);
-        let mut d = r.sensor("D"); says_o2(&mut d, 99); says_o2(&mut b, 91);
-        assert_eq!(got(&mut r), [(Param::SpO2Second, 91), (Param::SpO2, 99)]);
-        says(&mut d, &HR.replace("HR", "SpO2 2")); assert!(got(&mut r).is_empty());
+        let mut d = r.sensor("D"); says_soil(&mut d, 99); says_soil(&mut b, 91);
+        assert_eq!(got(&mut r), [(SOIL2, 91), (SOIL, 99)]);
+        says(&mut d, &AIR.replace("AIR", "SOIL 2")); assert!(got(&mut r).is_empty());
     }
-    #[test] fn two_saturations_that_start_at_the_same_moment_get_a_number_each() {
+    #[test] fn two_of_a_kind_that_start_at_the_same_moment_get_a_number_each() {
         let mut r = Rig::new("both"); let (mut a, mut b) = (r.sensor("A"), r.sensor("B"));
         for _ in 0..3 {
-            says(&mut a, &HR.replace("HR", "SpO2")); says(&mut b, &HR.replace("HR", "SpO2").replace("70", "90")); r.now += 20;
+            says(&mut a, &AIR.replace("AIR", "SOIL")); says(&mut b, &AIR.replace("AIR", "SOIL").replace("70", "90")); r.now += 20;
             let got: Vec<_> = r.x.poll(r.now).iter().filter_map(|i| if let Input::Metric(m) = i { Some((m.param, m.value as u32)) } else { None }).collect();
-            assert_eq!(got, [(Param::SpO2, 70), (Param::SpO2Second, 90)]);
+            assert_eq!(got, [(SOIL, 70), (SOIL2, 90)]);
         }
     }
     #[test] fn giving_up_does_not_end_the_alarm_but_a_new_sensor_does() {

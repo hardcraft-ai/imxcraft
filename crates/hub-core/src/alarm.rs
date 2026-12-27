@@ -6,7 +6,9 @@ use alloc::{collections::BTreeMap, vec::Vec};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority { Low, Medium, High }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Physiological, Technical }
+pub enum Kind { /// What is measured is outside its limits.
+    Measured, /// The measuring itself fails.
+    Technical }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Condition {
@@ -21,25 +23,12 @@ pub enum Condition {
 }
 impl Condition {
     pub fn kind(self) -> Kind {
-        match self { Condition::Below(..) | Condition::Above(..) => Kind::Physiological, _ => Kind::Technical }
+        match self { Condition::Below(..) | Condition::Above(..) => Kind::Measured, _ => Kind::Technical }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rule { pub id: u16, pub condition: Condition, pub priority: Priority, pub delay_ms: Ms }
-
-/// Example limits of a published ward study, not a treatment recommendation (ALM-31).
-/// Priorities are placeholders until a risk analysis gives them (ALM-20).
-pub fn demo_rules() -> Vec<Rule> {
-    use {Condition::*, Param::*, Priority::*};
-    [
-        (1, Below(HeartRate, 30.0), High, 5_000), (2, Above(HeartRate, 150.0), High, 5_000),
-        (3, Below(SpO2, 85.0), High, 30_000), (6, Below(SpO2Second, 85.0), High, 30_000),
-        (4, Below(RespRate, 4.0), High, 120_000), (5, Above(RespRate, 35.0), Medium, 120_000),
-        (10, Missing(HeartRate), Medium, 0), (11, Missing(SpO2), Medium, 0), (12, Missing(RespRate), Medium, 0),
-        (13, Missing(Temperature), Low, 0), (14, Missing(SpO2Second), Medium, 0), (20, LinkDown, Medium, 2_000), (21, Fault(FAULT_UI), High, 0),
-    ].into_iter().map(|(id, condition, priority, delay_ms)| Rule { id, condition, priority, delay_ms }).collect()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -119,7 +108,7 @@ impl Engine {
                 (Phase::Clear, Some(true)) => Phase::Pending { since: now },
                 (Phase::Pending { since }, Some(true)) if now - since >= rule.delay_ms => self.raise(rule, value, now),
                 (Phase::Pending { .. }, Some(false) | None) => Phase::Clear,
-                (Phase::Active { since }, Some(false)) if rule.priority == Priority::High && rule.condition.kind() == Kind::Physiological => {
+                (Phase::Active { since }, Some(false)) if rule.priority == Priority::High && rule.condition.kind() == Kind::Measured => {
                     self.log.push((now, Event::Latched { rule: rule.id }));
                     Phase::Latched { since, ended: now }
                 }

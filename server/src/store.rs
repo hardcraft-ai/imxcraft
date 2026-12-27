@@ -113,7 +113,7 @@ async fn insert(c: &Client, rows: &[Row]) -> Result<(), tokio_postgres::Error> {
 
 struct Piece { at_ms: u64, period_us: u32, seq: u32, samples: Vec<i16> }
 /// What one connection of a board has told, turned into rows.
-pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, String>, sensors: HashMap<String, &'static str>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
+pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, hub_ipc::Alert>, sensors: HashMap<String, &'static str>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
 impl Book {
     pub fn new(store: Option<Store>, board: String) -> Book { Book { store, board: board.into(), offset: None, second: u64::MAX, source: String::new(), alerts: HashMap::new(), sensors: HashMap::new(), rtt: None, pieces: HashMap::new() } }
     fn put(&self, r: Row) { if let Some(s) = &self.store { s.put(r); } }
@@ -153,10 +153,10 @@ impl Book {
         }
         let mut gone = std::mem::take(&mut self.alerts);
         for a in &s.alerts {
-            if gone.remove(&a.id).as_ref() != Some(&a.phase) { self.event("alarm", json!({ "id": a.id, "priority": a.priority, "phase": a.phase, "source": s.source })); }
-            self.alerts.insert(a.id, a.phase.clone());
+            if gone.remove(&a.id).is_none_or(|o| o.phase != a.phase) { self.event("alarm", json!({ "id": a.id, "text": a.text, "priority": a.priority, "phase": a.phase, "source": s.source })); }
+            self.alerts.insert(a.id, a.clone());
         }
-        for id in gone.into_keys() { self.event("alarm", json!({ "id": id, "phase": "ended", "source": s.source })); }
+        for a in gone.into_values() { self.event("alarm", json!({ "id": a.id, "text": a.text, "phase": "ended", "source": s.source })); }
         if s.now_ms / 1_000 == self.second { return; }
         self.second = s.now_ms / 1_000;
         let put = |name: &str, value: Option<f32>, status: &str, source: &str| self.put(Row::Value { at, board: self.board.clone(), name: name.into(), value, status: status.into(), source: source.into() });
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     fn book() -> (Store, Book) { let s = Store { queue: Default::default(), reader: Default::default(), up: Default::default() }; (s.clone(), Book::new(Some(s), "b".into())) }
     fn state(now: u64, source: &str) -> FromHub {
-        serde_json::from_str(&format!(r#"{{"t":"state","now_ms":{now},"mono_ms":5,"source":"{source}","source_version":"x","hub_version":"x","scenario":null,"link":true,"values":[{{"name":"LUX","unit":"lx","mdc":null,"status":"valid","value":268.0,"age_ms":null,"low":null,"high":null}},{{"name":"HR","unit":"/min","mdc":null,"status":"not_measured","value":null,"age_ms":null,"low":null,"high":null}}],"alerts":[],"sound":null,"lamp":null,"lamp_flashing":false,"audio_pause_left_s":null,"battery":{{"percent":80,"charging":false}}}}"#)).unwrap()
+        serde_json::from_str(&format!(r#"{{"t":"state","now_ms":{now},"mono_ms":5,"source":"{source}","source_version":"x","hub_version":"x","scenario":null,"link":true,"values":[{{"name":"LUX","unit":"lx","mdc":null,"status":"valid","value":268.0,"age_ms":null,"low":null,"high":null}},{{"name":"AIR","unit":"Cel","mdc":null,"status":"not_measured","value":null,"age_ms":null,"low":null,"high":null}}],"alerts":[],"sound":null,"lamp":null,"lamp_flashing":false,"audio_pause_left_s":null,"battery":{{"percent":80,"charging":false}}}}"#)).unwrap()
     }
     fn wave(seq: u32) -> FromHub { FromHub::Wave { kind: "light".into(), start_ms: 10_000 + seq as u64 * 100, period_us: 20_000, seq, samples: vec![500; 5] } }
     fn rows(s: &Store) -> Vec<Row> { s.queue.lock().unwrap().drain(..).collect() }
@@ -187,7 +187,7 @@ mod tests {
         let r = rows(&s);
         let lux = r.iter().filter(|r| matches!(r, Row::Value { name, source, .. } if name == "LUX" && source == "sim")).count();
         let battery = r.iter().filter(|r| matches!(r, Row::Value { name, source, .. } if name == "BATTERY" && source == "board")).count();
-        assert_eq!((lux, battery, r.iter().any(|r| matches!(r, Row::Value { name, .. } if name == "HR"))), (2, 1, false));
+        assert_eq!((lux, battery, r.iter().any(|r| matches!(r, Row::Value { name, .. } if name == "AIR"))), (2, 1, false));
     }
     #[test] fn waves_only_from_a_sensor_and_a_gap_starts_a_new_row() {
         let (s, mut b) = book();
