@@ -7,6 +7,8 @@ use std::{f64::consts::TAU, sync::Arc};
 
 pub const SAMPLE_US: u32 = 4_000; // 250 samples/s
 const CHUNK: u64 = 10; // samples in one radio packet: 40 ms
+/// A gap up to this is filled in.
+const CATCH_UP_MS: Ms = 5_000;
 
 pub struct Sim { profile: Arc<Profile>, scenario: usize, started: Ms, seed: u64, sample: u64, second: u64, seq: u32, phases: Vec<f64>, link: bool }
 
@@ -43,6 +45,13 @@ impl Adapter for Sim {
         let (profile, scenario) = (self.profile.clone(), self.scenario().clone());
         let lost = scenario.link_lost;
         if self.link == lost { self.link = !lost; out.push(Input::Link(self.link)); }
+        // Nobody asked for a while, or it was made long after the hub started: go on from now. Making up hours of past samples would
+        // stop the hub, and the screen with it, for as long as that takes.
+        if now.saturating_sub(self.sample * SAMPLE_US as u64 / 1_000) > CATCH_UP_MS {
+            if self.sample == 0 && self.started == 0 { self.started = now; }
+            self.sample = now * 1_000 / SAMPLE_US as u64 / CHUNK * CHUNK;
+            self.second = now / 1_000;
+        }
         let waves = &profile.simulator.waves;
         while (self.sample + CHUNK) * SAMPLE_US as u64 / 1_000 <= now {
             let start = self.sample * SAMPLE_US as u64 / 1_000;
@@ -97,6 +106,18 @@ mod tests {
     #[test] fn same_seed_same_data() {
         let run = || { let mut s = Sim::new(greenhouse(), 3); assert!(s.start("drought", 0)); (0..200).flat_map(|i| s.poll(i * 77)).collect::<Vec<_>>() };
         assert_eq!(run(), run());
+    }
+    #[test] fn made_late_it_goes_on_from_now() {
+        // back from a sensor to the simulator after ten hours
+        let (ten_hours, mut s) = (36_000_000, Sim::new(greenhouse(), 3));
+        let mut all = s.poll(ten_hours);
+        assert!(all.len() < 100, "{} at once", all.len());
+        for i in 1..=20 { all.extend(s.poll(ten_hours + i * 100)); }
+        let at: Vec<Ms> = all.iter().filter_map(|i| match i { Input::Wave(w) => Some(w.start), Input::Metric(m) => Some(m.at), _ => None }).collect();
+        assert!(at.iter().all(|t| *t + 1_000 >= ten_hours && *t <= ten_hours + 2_000));
+        assert!(all.iter().any(|i| matches!(i, Input::Metric(_))) && all.iter().any(|i| matches!(i, Input::Wave(_))));
+        // and so after a pause
+        assert!(s.poll(2 * ten_hours).len() < 100);
     }
     #[test] fn polling_rhythm_does_not_change_the_waves() {
         let run = |step: usize| { let mut s = Sim::new(greenhouse(), 3); (0..=6_000u64).step_by(step).flat_map(|t| s.poll(t)).filter(|i| matches!(i, Input::Wave(_))).collect::<Vec<_>>() };
