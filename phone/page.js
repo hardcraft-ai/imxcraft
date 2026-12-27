@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The page around hub-phone. The program that shows the page sets `window.start = { fi, kept, near }` first, gives messages
-// (hub-phone's `In`) with `window.tell(text)`, and gets a JSON array of `Out` through `window.order(text)`.
+// (hub-phone's `In`) with `window.tell(text)`, gets a JSON array of `Out` through `window.order(text)`,
+// and tells with `window.shown(false)` that nobody sees the page.
 const start = { fi: true, kept: '', near: -38, ...window.start }, $ = id => document.getElementById(id);
 const host = m => (window.order ?? console.log)(JSON.stringify(m));
 async function unpack(text) {
@@ -15,12 +16,13 @@ function wav(samples) {
   let t = ''; for (let i = 0; i < b.length; i += 8192) t += String.fromCharCode(...b.subarray(i, i + 8192));
   return btoa(t);
 }
-let phone, fixed, eye = 0; // which camera request is the latest
+let phone, fixed, eye = 0, wanted = false, seen = true; // eye: which camera request is the latest
 const small = document.createElement('canvas');
 async function camera(on) {
+  wanted = on;
   const mine = ++eye, v = $('eye');
   v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null;
-  if (!on) return;
+  if (!on || !seen) return;
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } } });
     if (mine !== eye) return s.getTracks().forEach(t => t.stop());
@@ -35,6 +37,8 @@ async function camera(on) {
   };
   see();
 }
+// the program tells when the page is out of sight: no camera then, and the same picture again when it is back
+window.shown = on => { if (on !== seen) { seen = on; if (wanted) camera(true); } };
 const sounds = {};
 function obey() {
   const all = phone.orders(); if (all === '[]') return;
