@@ -40,6 +40,8 @@ The LED tells the state (short flash: waiting, on: paired, fast: no label), and 
 While no hub is there, the last six seconds of measurements wait and are sent with their real age. A hub that lets the sensor go
 to another ([handover](../../server/README.md#handover)) first tells it to stop, and reads what was on its way.
 
-The hub keeps the key in memory only: after a restart of the hub the label is shown again. A link that breaks is made again by
+The hub keeps the key in memory only, so after a restart of the hub the label is shown again, unless the hub uses NFC tags or
+pairing nearby, which keep the label in a file for root. A sensor in use still tells its name and address on the radio, so that
+another hub held against it can ask for it. A link that breaks is made again by
 itself. Known limits: the key lies readable in the Pico's flash, and an attacker who relays the whole conversation from the
 sensor to the hub sees the values.
