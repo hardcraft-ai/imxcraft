@@ -11,10 +11,11 @@ mod radio_spi;
 mod si1151;
 
 use core::fmt::Write as _;
-use embassy_executor::Spawner;
-use embassy_futures::{join::join, select::{Either3::{First, Second, Third}, select, select3}};
-use embassy_rp::{bind_interrupts, clocks::RoscRng, dma, gpio::{Level, Output}, i2c, peripherals::{DMA_CH0, PIO0, USB}, pio, rom_data, usb, watchdog::Watchdog};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::Channel};
+use embassy_executor::{InterruptExecutor, Spawner};
+use embassy_futures::{join::join, select::{Either, Either3::{First, Second, Third}, select, select3}};
+use embassy_rp::interrupt; // the module and the attribute
+use embassy_rp::{bind_interrupts, clocks::RoscRng, dma, gpio::{Level, Output, OutputOpenDrain}, i2c, interrupt::{InterruptExt, Priority}, peripherals::{DMA_CH0, PIO0, USB}, pio, rom_data, usb, watchdog::Watchdog};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::Channel, signal::Signal};
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -28,13 +29,23 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
+/// Measuring goes on through the pairing's arithmetic, which holds the main program for a third of a second at a time.
+static MEASURING: InterruptExecutor = InterruptExecutor::new();
+#[interrupt] // of no device: free for software
+unsafe fn SWI_IRQ_0() { unsafe { MEASURING.on_interrupt() } }
+
 const NAME: &str = "imxCraft sensor";
 const WAVE_US: u32 = 20_000;
 const PACKET: usize = 4; // samples: a packet every 80 ms, a compromise between delay and radio time
 const _: () = assert!(PACKET <= SAMPLES);
 
-/// Measured, not yet sent. When the radio falls behind, the newest is dropped and the hub sees a gap.
-static OUT: Channel<M, (Instant, Message), 8> = Channel::new();
+/// Measured, not yet sent: some six seconds. A hub that takes over gets what was measured while no hub was there, with its real age.
+static OUT: Channel<M, (Instant, Message), 96> = Channel::new();
+const OLDEST: Duration = Duration::from_secs(6);
+/// With a hub there, what is older than this is left out: the screen must not fall behind.
+const LATE: Duration = Duration::from_millis(600);
+/// The hub wants no more: it reads what is on its way, and then ends the link.
+static STOP: Signal<M, ()> = Signal::new();
 /// 0 no label, 1 waiting, 2 connected, 3 paired
 static STATE: AtomicU8 = AtomicU8::new(0);
 static SENSOR: AtomicBool = AtomicBool::new(false);
@@ -82,7 +93,8 @@ impl Scale {
 
 #[embassy_executor::task]
 async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, i2c::Blocking>) -> ! {
-    let send = |at, m| { let _ = OUT.try_send((at, m)); };
+    // the oldest gives way
+    let send = |at, m| { if OUT.is_full() { let _ = OUT.try_receive(); } let _ = OUT.try_send((at, m)); };
     let mut n = 0u32;
     loop {
         let mut part = match si1151::Si1151::new(bus).await {
@@ -171,11 +183,13 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
             // a hub that does not prove itself in time does not keep the sensor from another
             if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
                 STATE.store(3, Relaxed);
-                OUT.clear();
-                select(events(&conn), give(&server, &conn, session)).await;
-            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&conn)).await; } // the refusal goes out first
+                STOP.reset();
+                // the hub has gone: at once to be found again
+                if let Either::First(()) = select(events(&server, &conn), give(&server, &conn, session)).await { continue; }
+                if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn)).await { continue; }
+            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn)).await; } // the refusal goes out first
             conn.raw().disconnect();
-            let _ = with_timeout(Duration::from_secs(2), events(&conn)).await;
+            let _ = with_timeout(Duration::from_secs(2), events(&server, &conn)).await;
         }
     };
     let run = async { loop { let _ = runner.run().await; Timer::after_secs(1).await; } };
@@ -204,22 +218,43 @@ async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketP
         }
     }
 }
-async fn events(conn: &GattConnection<'_, '_, DefaultPacketPool>) {
+/// Until the link has ended.
+async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>) {
     loop {
         match conn.next().await {
             GattConnectionEvent::Disconnected { .. } => return,
-            GattConnectionEvent::Gatt { event } => { if let Ok(r) = event.accept() { r.send().await; } }
+            GattConnectionEvent::Gatt { event } => {
+                let stop = matches!(&event, GattEvent::Write(w) if w.handle() == server.hub.proof.handle && w.data() == sensor_proto::STOP);
+                if let Ok(r) = event.accept() { r.send().await; }
+                if stop { STOP.signal(()); }
+            }
             _ => {}
         }
     }
 }
 async fn give(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, mut session: Session) {
+    let mut behind = true; // until what had waited has been sent
     loop {
-        let (at, m) = OUT.receive().await;
+        let Either::First((at, m)) = select(OUT.receive(), STOP.wait()).await else { return };
+        let age = at.elapsed();
+        behind &= age > Duration::from_millis(150);
+        if age > if behind { OLDEST } else { LATE } { continue; }
         let packet = session.seal(&m, at.elapsed().as_millis().min(u16::MAX as u64) as u16);
         if server.hub.data.notify(conn, &packet).await.is_err() { return; }
         SENT.fetch_add(1, Relaxed);
     }
+}
+
+/// A restart in the middle of a reading leaves the light sensor holding the data line, and the bus dead until the power goes.
+/// Clock pulses let it finish its byte; then a stop.
+async fn free_bus(mut clock: OutputOpenDrain<'_>, mut data: OutputOpenDrain<'_>) {
+    for _ in 0..9 {
+        clock.set_low(); Timer::after_micros(10).await;
+        clock.set_high(); Timer::after_micros(10).await;
+    }
+    clock.set_low(); data.set_low(); Timer::after_micros(10).await;
+    clock.set_high(); Timer::after_micros(10).await;
+    data.set_high(); Timer::after_micros(10).await;
 }
 
 #[embassy_executor::main]
@@ -227,14 +262,13 @@ async fn main(spawner: Spawner) {
     // 200 MHz is within the chip's rating at 1.15 V: a link that comes back waits a second for the pairing's arithmetic
     let mut clocks = embassy_rp::clocks::ClockConfig::system_freq(200_000_000).unwrap();
     clocks.core_voltage = embassy_rp::clocks::CoreVoltage::V1_15;
-    let p = embassy_rp::init(embassy_rp::config::Config::new(clocks));
+    let mut p = embassy_rp::init(embassy_rp::config::Config::new(clocks));
     let mut dog = Watchdog::new(p.WATCHDOG);
     dog.start(Duration::from_secs(8));
     let me = identity();
 
-    let mut bus = i2c::Config::default();
-    bus.frequency = 400_000;
-    spawner.spawn(measure_task(i2c::I2c::new_blocking(p.I2C0, p.PIN_5, p.PIN_4, bus)).unwrap());
+
+    free_bus(OutputOpenDrain::new(p.PIN_5.reborrow(), Level::High), OutputOpenDrain::new(p.PIN_4.reborrow(), Level::High)).await;
 
     let fw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0.bin"));
     let clm = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_clm.bin"));
@@ -249,6 +283,11 @@ async fn main(spawner: Spawner) {
     control.init(clm).await;
     control.set_power_management(cyw43::PowerManagementMode::None).await;
     spawner.spawn(led_task(control).unwrap());
+    // only now: it would take time from the radio's start, which the watchdog limits
+    let mut bus = i2c::Config::default();
+    bus.frequency = 400_000;
+    interrupt::SWI_IRQ_0.set_priority(Priority::P3); // after the radio's and USB's
+    MEASURING.start(interrupt::SWI_IRQ_0).spawn(measure_task(i2c::I2c::new_blocking(p.I2C0, p.PIN_5, p.PIN_4, bus)).unwrap());
     if let Some(me) = me { spawner.spawn(ble_task(bt, me).unwrap()); }
 
     let mut config = embassy_usb::Config::new(0x2e8a, 0x000a);

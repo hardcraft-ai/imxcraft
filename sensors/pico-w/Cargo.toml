@@ -13,7 +13,7 @@ publish = false
 sensor-proto = { path = "../../crates/sensor-proto" }
 embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-section-impl"] }
 embassy-usb = { version = "0.6", default-features = false }
-embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
 embassy-time = "0.5"
 # the version trouble-host takes its mutex from
 embassy-sync = "0.7"

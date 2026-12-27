@@ -67,7 +67,7 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
 /// Puts the pairing view on the screen; the camera's picture comes as a file.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
     ui.set_pairing(p.open);
-    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already" }.into());
+    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved" }.into());
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -160,7 +160,7 @@ mod tests {
             let s = State { source: "live".into(), ..state(Some((p, "active")), AgentView::default()) };
             let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, ..Default::default() }, &mut 0); screen.draw_ui(); screen };
             let plain = draw(PairPhase::Closed);
-            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already] {
+            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved] {
                 let q = draw(phase);
                 assert!(q.ram[..227 * 480] == plain.ram[..227 * 480] && q.ram[649 * 480..] == plain.ram[649 * 480..] && q.ram != plain.ram, "{phase:?}");
                 assert_eq!(count(&q, colour, 226..800), 0);

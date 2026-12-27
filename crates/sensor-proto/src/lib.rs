@@ -20,6 +20,8 @@ pub const SESSION: u128 = 0x5c0a0002_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const PROOF: u128 = 0x5c0a0003_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const DATA: u128 = 0x5c0a0004_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const MAX_PACKET: usize = 128;
+/// Written to the proof characteristic once paired: send no more, the hub reads what is on its way and then ends the link.
+pub const STOP: &[u8] = b"stop";
 const HEAD: usize = 7;
 const TAG: usize = 8;
 pub const MAX_BODY: usize = MAX_PACKET - HEAD - TAG;
@@ -45,6 +47,15 @@ impl Label {
         let _ = s.push(':');
         for b in self.key { let _ = write!(s, "{b:02X}"); }
         s
+    }
+}
+impl Label {
+    /// Shows a hub that has the sensor that the asking one has its label. Both numbers are random and used once.
+    pub fn handover(&self, asker: &[u8; 16], holder: &[u8; 16]) -> [u8; 16] {
+        mac(&self.key, &[b"handover", &self.address, asker, holder]).finalize().into_bytes()[..16].try_into().expect("16 bytes")
+    }
+    pub fn is_handover(&self, asker: &[u8; 16], holder: &[u8; 16], proof: &[u8; 16]) -> bool {
+        mac(&self.key, &[b"handover", &self.address, asker, holder]).verify_truncated_left(proof).is_ok()
     }
 }
 fn hex<const N: usize>(s: &str) -> Option<[u8; N]> {

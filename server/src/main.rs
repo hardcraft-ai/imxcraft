@@ -14,7 +14,7 @@
 mod store;
 use axum::{Json, Router, body::Bytes, extract::{ConnectInfo, Path, Query, State as Shared, ws::{Message, WebSocket, WebSocketUpgrade}}, http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response}, routing::get};
 use futures_util::{SinkExt, StreamExt};
-use hub_ipc::{FromHub, State};
+use hub_ipc::{FromHub, Handover, State};
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, VecDeque}, net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::sync::broadcast;
@@ -25,7 +25,8 @@ pub fn wall_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().
 struct Board { out: broadcast::Sender<Arc<str>>, now: Mutex<Now> }
 #[derive(Default)]
 struct Now { state: Option<Arc<str>>, waves: VecDeque<(Instant, Arc<str>)>, connection: u64, since_ms: i64, rtt_ms: Option<f32> }
-struct App { boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, front: IpAddr, page: String }
+struct App { /// What one hub asks of the others about a sensor: who sent it, and the line.
+    between: broadcast::Sender<(String, Arc<str>)>, boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, front: IpAddr, page: String }
 type S = Shared<Arc<App>>;
 
 impl App {
@@ -53,6 +54,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     let (mut to, mut from) = ws.split();
     let (started, mut beat) = (Instant::now(), tokio::time::interval(Duration::from_secs(2)));
     let (mut heard, mut ask) = (Instant::now(), true);
+    let (mut others, mut asked) = (app.between.subscribe(), VecDeque::<Instant>::new());
     loop {
         // the same board has connected again: this is the old connection
         if b.now.lock().unwrap().connection != me { break; }
@@ -67,7 +69,18 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                 match m {
                     Some(Ok(Message::Text(t))) => {
                         let line: Arc<str> = t.as_str().into();
-                        let Ok(what) = serde_json::from_str::<FromHub>(&line) else { continue };
+                        let Ok(what) = serde_json::from_str::<FromHub>(&line) else {
+                            // from hub to hub, for moving a sensor. The hubs check each other's proofs; here it is only passed on
+                            if line.len() <= 512 && let Ok(h) = serde_json::from_str::<Handover>(&line) {
+                                while asked.front().is_some_and(|t| t.elapsed() > Duration::from_secs(10)) { asked.pop_front(); }
+                                if asked.len() == 20 { continue; }
+                                asked.push_back(Instant::now());
+                                if let Handover::SensorGone { sensor, .. } = &h { book.event("handover", serde_json::json!({ "sensor": sensor })); }
+                                if let Ok(l) = serde_json::to_string(&h) { let _ = app.between.send((name.clone(), l.into())); }
+                            }
+                            continue;
+                        };
+                        if matches!(what, FromHub::Past { .. }) { book.take(what); continue; }
                         if !matches!(what, FromHub::State(_) | FromHub::Wave { .. }) { continue; }
                         let _ = b.out.send(line.clone()); // to the browsers before anything else
                         {
@@ -89,6 +102,8 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                     Some(Ok(_)) => {}
                 }
             }
+            // a slow board misses old ones, which are of no use any more
+            l = others.recv() => if let Ok((who, l)) = l && who != name && to.send(Message::Text(l.as_ref().into())).await.is_err() { break; },
             _ = beat.tick() => {
                 if heard.elapsed() > Duration::from_secs(8) { break; }
                 ask = true;
@@ -171,7 +186,7 @@ async fn main() {
     let mut sum = Sha256::new();
     for f in ["index.html", "page.js", "monitor_web_bg.wasm"] { sum.update(std::fs::read(web.join(f)).unwrap_or_default()); }
     let page = sum.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let app = Arc::new(App { boards: Default::default(), store, page, devices: var("DEVICES").expect("DEVICES"), web, front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
+    let app = Arc::new(App { between: broadcast::channel(64).0, boards: Default::default(), store, page, devices: var("DEVICES").expect("DEVICES"), web, front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
     let r = Router::new().route("/ingest", get(ingest)).route("/live", get(live)).route("/api/boards", get(boards)).route("/api/history", get(history))
         .route("/healthz", get(async |Shared(a): S| if a.store.as_ref().is_none_or(|s| s.up()) { (StatusCode::OK, "ok") } else { (StatusCode::SERVICE_UNAVAILABLE, "no database") }))
         .route("/", get(file)).route("/{name}", get(file)).with_state(app);

@@ -124,6 +124,7 @@ impl Book {
     pub fn take(&mut self, m: FromHub) {
         match m {
             FromHub::State(s) => self.state(s),
+            FromHub::Past { name, at_ms, value, status } if self.source == "live" => self.put(Row::Value { at: self.wall(at_ms), board: self.board.clone(), name, value, status, source: self.source.clone() }),
             FromHub::Wave { kind, start_ms, period_us, seq, samples } if self.source == "live" => {
                 let new = samples.iter().map(|v| *v as i16);
                 if let Some(p) = self.pieces.get_mut(&kind) && p.seq.wrapping_add(1) == seq && p.period_us == period_us {
@@ -188,6 +189,14 @@ mod tests {
         let lux = r.iter().filter(|r| matches!(r, Row::Value { name, source, .. } if name == "LUX" && source == "sim")).count();
         let battery = r.iter().filter(|r| matches!(r, Row::Value { name, source, .. } if name == "BATTERY" && source == "board")).count();
         assert_eq!((lux, battery, r.iter().any(|r| matches!(r, Row::Value { name, .. } if name == "AIR"))), (2, 1, false));
+    }
+    #[test] fn a_late_value_is_kept_at_its_own_time() {
+        let (s, mut b) = book();
+        let late = || FromHub::Past { name: "LUX".into(), at_ms: 8_500, value: Some(1.0), status: "valid".into() };
+        b.take(state(10_000, "sim")); b.take(late()); assert!(!rows(&s).iter().any(|r| matches!(r, Row::Value { value: Some(1.0), .. })));
+        b.take(state(10_000, "live")); let now = b.wall(10_000); rows(&s);
+        b.take(late());
+        assert!(matches!(rows(&s)[..], [Row::Value { at, .. }] if at == now - 1_500));
     }
     #[test] fn waves_only_from_a_sensor_and_a_gap_starts_a_new_row() {
         let (s, mut b) = book();
