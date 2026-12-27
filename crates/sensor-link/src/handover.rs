@@ -17,12 +17,14 @@ const OFFER: Duration = Duration::from_secs(5);
 const OFFERS: usize = 8;
 
 pub fn text(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02X}")).collect() }
-fn number(s: &str) -> Option<[u8; 16]> {
-    if s.len() != 32 || !s.is_ascii() { return None; }
-    let mut out = [0; 16];
+pub fn bytes<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != 2 * N || !s.is_ascii() { return None; }
+    let mut out = [0; N];
     for (i, o) in out.iter_mut().enumerate() { *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?; }
     Some(out)
 }
+
+fn number(s: &str) -> Option<[u8; 16]> { bytes(s) }
 
 struct Offer { address: [u8; 6], asker: [u8; 16], holder: [u8; 16], at: Instant }
 #[derive(Default)]
@@ -60,7 +62,7 @@ impl Desk {
                 if !l.is_handover(&a, &h, &p) { eprintln!("{l:?}: asked for by a hub that does not know its label"); return (None, None); }
                 (Some(Handover::SensorGone { sensor: sensor.clone(), asker: asker.clone() }), Some(o.address))
             }
-            Handover::SensorGone { .. } => (None, None),
+            _ => (None, None),
         }
     }
 }

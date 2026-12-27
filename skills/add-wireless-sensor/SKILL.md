@@ -19,6 +19,8 @@ Read `sensors/pico-w/README.md` first (wiring, build, label, what pairing protec
 ## Pairing with an NFC tag
 A board with a reader: a program that sends `{"t":"tag","uid":"<number in hex>"}` to `/run/imxcraft/pair.sock` for each tag that comes. A tag shown within a minute after a label was read is tied to that sensor; afterwards the tag alone pairs it. Send only the number, and keep it out of logs and off the screen: people use their own cards. The ties are in `/var/lib/imxcraft/tags.json`, with the labels' keys, for root only; removing the file forgets them. A tag's number can be copied, so it shows only that somebody was at the reader.
 
+Several hubs on one server: give each the same `/etc/imxcraft/tags.key` (`openssl rand -hex 32`, mode 600) and a tag tied at one hub pairs the sensor at all of them, also away from the hub that has it now. The server's table `tag` holds a keyed digest of the number and the sealed label; the key is only on the hubs, so keep it off the server and out of git. The newest tie counts. Without the server a hub goes by its own file.
+
 ## When it fails
 - `journalctl -u sensor-link` on the board, and the Pico's USB serial port, tell each side's story. The camera's picture on the screen shows whether the code is sharp and whole.
 - "The sensor does not answer": is it on, near, and not paired to another hub? One hub at a time.

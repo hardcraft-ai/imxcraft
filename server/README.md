@@ -14,7 +14,7 @@ A board's screen live in a browser, and what it measured in PostgreSQL. A techno
   and clear what the browser sent. `/ingest` goes past the sign-in: the token is checked here.
 
 What is kept: every value once a second with its status; battery, Wi-Fi, the sensor's radio level and lost packets and the round trip every five seconds;
-waves from real sensors; connections, sources and alarms as events. Every row says whether it was simulated. The tables are in `src/store.rs`.
+waves from real sensors; connections, sources and alarms as events; which sensor an NFC tag stands for. Every row says whether it was simulated. The tables are in `src/store.rs`.
 
     sh server/build.sh                      # the page and a static program for x86-64 Linux
     printf 'IMX_URL=wss://example.org/ingest\nIMX_TOKEN=%s\n' "$TOKEN" > /etc/default/hub-link    # on the board, mode 600; then restart hub-link
@@ -42,3 +42,6 @@ asker's proof (made with the label's key, which the server never sees) and lets 
 row: 1.6 s from the label to measurements on the new screen, of which 1.1 s is the pairing's arithmetic in the Pico. The sensor keeps what it
 measures meanwhile, up to six seconds, and the trace in the database went on from one hub to the other within 6 ms. Without the
 server a sensor is moved by letting it go on the first hub's screen.
+
+An NFC tag that was tied to the sensor at any of the hubs does the same as the label, when the hubs have a common `tags.key`: see the
+skill `add-wireless-sensor`. The table `tag` tells which sensor a tag stands for, but neither the card's number nor the sensor's key.

@@ -4,6 +4,7 @@
 //! `value`: every value once a second, with its status; how the board itself is doing (battery, Wi-Fi, sensor's radio) under
 //! names of its own. `wave`: about a second of samples a row, from real sensors only: the simulator's can be computed again.
 //! `event`: connections, alarms, changes of source. Every row tells whether it was simulated.
+//! `tag`: which sensor an NFC tag stands for. `tag` is a digest and `sealed` the label, both made with a key that only the hubs have.
 use hub_ipc::{FromHub, State};
 use serde_json::{Value as Json, json};
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration};
@@ -12,6 +13,7 @@ use tokio_postgres::{Client, Config};
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS value (at timestamptz NOT NULL, board text NOT NULL, name text NOT NULL, value real, status text NOT NULL, source text NOT NULL);
 CREATE TABLE IF NOT EXISTS wave (at timestamptz NOT NULL, board text NOT NULL, kind text NOT NULL, period_us int NOT NULL, samples smallint[] NOT NULL, source text NOT NULL);
+CREATE TABLE IF NOT EXISTS tag (tag text PRIMARY KEY, sensor text NOT NULL, sealed text NOT NULL, board text NOT NULL, at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS event (at timestamptz NOT NULL, board text NOT NULL, kind text NOT NULL, detail jsonb NOT NULL);
 SELECT create_hypertable('value', by_range('at', INTERVAL '7 days'), if_not_exists => TRUE);
 SELECT create_hypertable('wave', by_range('at', INTERVAL '1 day'), if_not_exists => TRUE);
@@ -77,6 +79,18 @@ impl Store {
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
+    }
+
+    /// The newest tie counts; a board whose clock is ahead does not get past now.
+    pub async fn tie(&self, board: &str, tag: &str, sensor: &str, at_ms: u64, sealed: &str) -> Result<(), String> {
+        let c = self.reader.read().await.clone().ok_or("not connected")?;
+        c.execute("INSERT INTO tag VALUES ($1, $2, $3, $4, least(to_timestamp($5::float8 / 1000), now()))
+                   ON CONFLICT (tag) DO UPDATE SET sensor = excluded.sensor, sealed = excluded.sealed, board = excluded.board, at = excluded.at WHERE excluded.at >= tag.at",
+            &[&tag, &sensor, &sealed, &board, &(at_ms as f64)]).await.map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+    pub async fn tied(&self, tag: &str) -> Result<Option<String>, String> {
+        let c = self.reader.read().await.clone().ok_or("not connected")?;
+        Ok(c.query_opt("SELECT sealed FROM tag WHERE tag = $1", &[&tag]).await.map_err(|e| format!("{e:?}"))?.map(|r| r.get(0)))
     }
 
     /// At most 300 steps of each value, and the last events.
