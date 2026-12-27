@@ -22,7 +22,7 @@ async function camera(on) {
   wanted = on;
   const mine = ++eye, v = $('eye');
   v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null;
-  if (!on || !seen) return;
+  if (!on || !seen || document.hidden) return;
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } } });
     if (mine !== eye) return s.getTracks().forEach(t => t.stop());
@@ -39,6 +39,8 @@ async function camera(on) {
 }
 // the program tells when the page is out of sight: no camera then, and the same picture again when it is back
 window.shown = on => { if (on !== seen) { seen = on; if (wanted) camera(true); } };
+// a program in the background may not get its word through in time; the browser itself tells this
+document.addEventListener('visibilitychange', () => { if (wanted) camera(true); });
 const sounds = {};
 function obey() {
   const all = phone.orders(); if (all === '[]') return;
