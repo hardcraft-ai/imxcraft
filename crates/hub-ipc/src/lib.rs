@@ -128,7 +128,7 @@ pub enum FromSource {
     /// First message; another protocol number is refused (HAL-03). `sensor`: whose measurements these are. Several adapters may
     /// be there at a time, each for a sensor of its own; one with the same sensor replaces the earlier one.
     Hello { protocol: u32, name: String, version: String, #[serde(default)] sensor: Option<String> },
-    /// `name`: HR, SpO2, RESP, TEMP, LUX. `validity`: valid, questionable, invalid, sensor_off.
+    /// `name`: HR, SpO2, RESP, TEMP, LUX. A second sensor's SpO2 becomes the hub's own `SpO2 2`. `validity`: valid, questionable, invalid, sensor_off.
     Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
     /// `kind`: ecg, ppg, resp, light. Samples 0..1000 for display; `age_ms` is the age of the first one.
     Wave { kind: String, #[serde(default)] age_ms: u64, period_us: u32, seq: u32, samples: Vec<u16> },

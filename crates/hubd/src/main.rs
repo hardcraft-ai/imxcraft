@@ -67,7 +67,7 @@ fn notice(path: &str) -> Option<String> {
 }
 
 /// One value a second and parameter for an hour; `None` where nothing usable was measured.
-struct History { rows: VecDeque<[Option<f32>; 5]> }
+struct History { rows: VecDeque<[Option<f32>; Param::ALL.len()]> }
 impl History {
     fn trend(&self, p: Param, seconds: u32) -> (u32, Vec<Bucket>) {
         let n = (seconds as usize).clamp(10, 3_600).min(self.rows.len().max(1));

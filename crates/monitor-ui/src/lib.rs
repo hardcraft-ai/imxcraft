@@ -120,7 +120,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
         ui.set_light_unit(unit.into());
         ui.set_hr(Reading { value: if v.is_some() { t.into() } else { r.value }, limits: "".into(), ..r });
     } else { ui.set_hr(reading(last, "HR", fi)); }
-    ui.set_spo2(reading(last, "SpO2", fi)); ui.set_resp(reading(last, "RESP", fi));
+    ui.set_spo2(reading(last, "SpO2", fi)); ui.set_spo2_second(reading(last, "SpO2 2", fi)); ui.global::<Tr>().set_two(is("SpO2 2")); ui.set_resp(reading(last, "RESP", fi));
     let heard = sensors_text(&last.sensors, fi);
     ui.set_scenario(heard.as_deref().unwrap_or(scenario_name(last.scenario.as_deref().unwrap_or(""), fi)).into());
     if !last.source.is_empty() { ui.set_source(last.source.as_str().into()); }
@@ -170,6 +170,16 @@ mod tests {
                 assert_eq!(count(&q, colour, 226..800), 0);
             }
         }
+    }
+    #[test] fn a_second_saturation_takes_a_place_of_its_own() {
+        let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("SpO2", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(value("SpO2 2", v, how)); } render(&s, true) };
+        let differ = |a: &Screen, b: &Screen, x: std::ops::Range<usize>, y: std::ops::Range<usize>| y.clone().any(|r| a.ram[r * 480 + x.start..r * 480 + x.end] != b.ram[r * 480 + x.start..r * 480 + x.end]);
+        let (one, none) = (with(None), with(Some((None, "not_measured")))); assert!(one.ram == none.ram);
+        let (a, b) = (with(Some((Some(100.0), "valid"))), with(Some((None, "too_old"))));
+        // only its own quarter tells the two apart, and nothing outside the values has moved
+        assert!(differ(&a, &b, 240..480, 389..486) && !differ(&a, &b, 0..480, 0..389) && !differ(&a, &b, 0..240, 389..486) && !differ(&a, &b, 0..480, 486..800));
+        assert!(differ(&a, &one, 0..480, 230..486) && !differ(&a, &one, 0..480, 0..228) && !differ(&a, &one, 0..480, 487..800));
+        if let Ok(p) = std::env::var("PICTURES") { a.save_ppm(&format!("{p}/two.ppm")).unwrap(); b.save_ppm(&format!("{p}/two-lost.ppm")).unwrap(); one.save_ppm(&format!("{p}/one.ppm")).unwrap(); }
     }
     #[test] fn wifi_bars_follow_the_level() {
         let w = |connected, dbm| wifi_view(&hub_ipc::Wifi { connected, dbm }, true);

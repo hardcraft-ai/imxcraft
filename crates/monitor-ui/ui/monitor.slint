@@ -5,14 +5,17 @@ import "../../../fonts/B612-Bold.ttf";
 
 export global Tr {
     in property <bool> fi: true;
+    in property <bool> two; // two sensors measure SpO₂
     public pure function alarm(id: int) -> string {
         if (id == 1) { return fi ? "Syke matala" : "Heart rate low"; }
         if (id == 2) { return fi ? "Syke korkea" : "Heart rate high"; }
-        if (id == 3) { return fi ? "SpO₂ matala" : "SpO₂ low"; }
+        if (id == 3) { return (two ? "SpO₂ #1" : "SpO₂") + (fi ? " matala" : " low"); }
+        if (id == 6) { return fi ? "SpO₂ #2 matala" : "SpO₂ #2 low"; }
         if (id == 4) { return fi ? "Hengitys harva" : "Resp. rate low"; }
         if (id == 5) { return fi ? "Hengitys tiheä" : "Resp. rate high"; }
         if (id == 10) { return fi ? "Syke: ei mittausta" : "HR: no reading"; }
-        if (id == 11) { return fi ? "SpO₂: ei mittausta" : "SpO₂: no reading"; }
+        if (id == 11) { return (two ? "SpO₂ #1" : "SpO₂") + (fi ? ": ei mittausta" : ": no reading"); }
+        if (id == 14) { return fi ? "SpO₂ #2: ei mittausta" : "SpO₂ #2: no reading"; }
         if (id == 12) { return fi ? "Hengitys: ei mittausta" : "RESP: no reading"; }
         if (id == 13) { return fi ? "Lämpö: ei mittausta" : "TEMP: no reading"; }
         if (id == 20) { return fi ? "Radioyhteys poikki" : "Radio link lost"; }
@@ -41,6 +44,15 @@ component Tile inherits Rectangle {
     Small { x: root.side; y: root.main ? 110px : 68px; color: root.r.age != "" ? Ink.text : Ink.second;
         text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; }
 }
+// half the width, the number under its name: when two saturations need the lower row
+component Half inherits Rectangle {
+    in property <Reading> r; in property <string> label; in property <string> unit; in property <color> tint;
+    property <bool> live: r.status == "valid" || r.status == "questionable";
+    name := Text { x: 10px; y: 2px; text: root.label; font-size: 26px; font-weight: 700; color: root.tint; }
+    Small { x: name.x + name.width + 6px; y: 2px; text: root.unit; }
+    Small { x: 134px; y: 2px; width: 100px; horizontal-alignment: right; text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; color: root.r.age != "" ? Ink.text : Ink.second; }
+    Text { x: 6px; y: 30px; height: 122px; vertical-alignment: center; text: root.r.value; font-size: 112px; font-weight: 700; color: root.live ? root.tint : Ink.second; }
+}
 component Button inherits Rectangle {
     in property <string> top; in property <string> bottom; in property <bool> on: true; in property <bool> pointed;
     callback clicked;
@@ -53,7 +65,7 @@ component Button inherits Rectangle {
 
 export component Monitor inherits Window {
     width: 480px; height: 800px; background: Ink.paper; default-font-family: "B612";
-    in property <Reading> hr; in property <Reading> spo2; in property <Reading> resp;
+    in property <Reading> hr; in property <Reading> spo2; in property <Reading> spo2-second; in property <Reading> resp;
     in property <string> clock; in property <string> scenario; in property <bool> beat; in property <bool> hub-ok: true; in property <string> source: "sim";
     in property <int> alarm-id; in property <string> priority; in property <string> phase; in property <int> more; in property <bool> blink-on: true;
     in property <int> pause-left;
@@ -107,9 +119,12 @@ export component Monitor inherits Window {
     }
     if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
 
-    Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
-    Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: "%"; tint: #9dbbff; }
-    Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
+    if !Tr.two: Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
+    Tile { x: 0; y: 389px; width: 240px; height: 96px; r: root.spo2; label: "SpO₂"; unit: Tr.two ? "% #1" : "%"; tint: #9dbbff; }
+    if Tr.two: Half { x: 0; y: 230px; width: 240px; height: 155px; r: root.hr; label: root.light ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "Syke" : "HR"; unit: root.light ? root.light-unit : "/min"; tint: root.light ? #ffe2a8 : #6fe08a; }
+    if Tr.two: Half { x: 240px; y: 230px; width: 240px; height: 155px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
+    if Tr.two: Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.spo2-second; label: "SpO₂"; unit: "% #2"; tint: #9dbbff; }
+    if !Tr.two: Tile { x: 240px; y: 389px; width: 240px; height: 96px; r: root.resp; label: Tr.fi ? "Heng." : "Resp"; unit: "/min"; tint: #f4f1ea; }
     Small { x: 10px; y: 489px; text: root.trace == "ppg" ? "Pleth" : root.trace == "light" ? (Tr.fi ? "Valo" : "Light") : Tr.fi ? "EKG" : "ECG"; color: #6fe08a; }
     Small { x: 130px; y: 489px; width: 180px; horizontal-alignment: center; text: Tr.fi ? "+ Anturi" : "+ Sensor"; color: Ink.text; }
     TouchArea { x: 0; y: 488px; width: 480px; height: 160px; clicked => { root.pair(true); } }

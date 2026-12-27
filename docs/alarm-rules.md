@@ -8,6 +8,7 @@ Example limits for a demonstration. Not a treatment recommendation, and no risk 
 | 3 | SpO2 below 85 % | 30 s | high | same | same |
 | 4 | RESP below 4 /min | 120 s | high | same | same |
 | 5 | RESP above 35 /min | 120 s | medium | same; priority chosen by us | same |
-| 10-13 | value missing | after 10 s, sensor off at once | medium, temperature low | DAT-04, own choice | same |
+| 6 | SpO2 of a second sensor below 85 % | 30 s | high | same | same |
+| 10-14 | value missing | after 10 s, sensor off at once | medium, temperature low | DAT-04, own choice | same |
 | 20 | radio link down | 2 s | medium | ALM-27, own choice | same |
 | 21 | screen does not answer | 2 s | high | HAL-11, own choice | same |

@@ -88,7 +88,7 @@ function chart(name, rows, step, from, to, width) {
   box.append(s); return box;
 }
 // the same words as on the board's screen
-const ALARMS = { 1: ["Syke matala", "Heart rate low"], 2: ["Syke korkea", "Heart rate high"], 3: ["SpO₂ matala", "SpO₂ low"], 4: ["Hengitys harva", "Resp. rate low"], 5: ["Hengitys tiheä", "Resp. rate high"], 10: ["Syke: ei mittausta", "HR: no reading"], 11: ["SpO₂: ei mittausta", "SpO₂: no reading"], 12: ["Hengitys: ei mittausta", "RESP: no reading"], 13: ["Lämpö: ei mittausta", "TEMP: no reading"], 20: ["Radioyhteys poikki", "Radio link lost"], 21: ["Näyttö ei vastannut", "Screen did not answer"] };
+const ALARMS = { 1: ["Syke matala", "Heart rate low"], 2: ["Syke korkea", "Heart rate high"], 3: ["SpO₂ matala", "SpO₂ low"], 4: ["Hengitys harva", "Resp. rate low"], 5: ["Hengitys tiheä", "Resp. rate high"], 6: ["SpO₂ 2 matala", "SpO₂ 2 low"], 10: ["Syke: ei mittausta", "HR: no reading"], 11: ["SpO₂: ei mittausta", "SpO₂: no reading"], 12: ["Hengitys: ei mittausta", "RESP: no reading"], 13: ["Lämpö: ei mittausta", "TEMP: no reading"], 14: ["SpO₂ 2: ei mittausta", "SpO₂ 2: no reading"], 20: ["Radioyhteys poikki", "Radio link lost"], 21: ["Näyttö ei vastannut", "Screen did not answer"] };
 function told({ kind, detail: d }) {
   const sim = d.source === 'sim' ? ' (sim)' : '';
   switch (kind) {

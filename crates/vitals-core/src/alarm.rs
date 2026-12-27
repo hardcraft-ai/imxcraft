@@ -34,10 +34,10 @@ pub fn demo_rules() -> Vec<Rule> {
     use {Condition::*, Param::*, Priority::*};
     [
         (1, Below(HeartRate, 30.0), High, 5_000), (2, Above(HeartRate, 150.0), High, 5_000),
-        (3, Below(SpO2, 85.0), High, 30_000),
+        (3, Below(SpO2, 85.0), High, 30_000), (6, Below(SpO2Second, 85.0), High, 30_000),
         (4, Below(RespRate, 4.0), High, 120_000), (5, Above(RespRate, 35.0), Medium, 120_000),
         (10, Missing(HeartRate), Medium, 0), (11, Missing(SpO2), Medium, 0), (12, Missing(RespRate), Medium, 0),
-        (13, Missing(Temperature), Low, 0), (20, LinkDown, Medium, 2_000), (21, Fault(FAULT_UI), High, 0),
+        (13, Missing(Temperature), Low, 0), (14, Missing(SpO2Second), Medium, 0), (20, LinkDown, Medium, 2_000), (21, Fault(FAULT_UI), High, 0),
     ].into_iter().map(|(id, condition, priority, delay_ms)| Rule { id, condition, priority, delay_ms }).collect()
 }
 

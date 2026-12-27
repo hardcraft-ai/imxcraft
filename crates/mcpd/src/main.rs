@@ -54,7 +54,7 @@ struct Monitor { hub: Arc<Mutex<Hub>>, #[allow(dead_code)] tool_router: ToolRout
 struct RuleId { /// Alarm id from list_alerts
     id: u16 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-struct Trend { /// HR, SpO2, RESP or TEMP
+struct Trend { /// HR, SpO2, "SpO2 2" (another sensor, another place on the body), RESP or TEMP
     name: String, /// How far back, 10 to 3600 seconds
     seconds: u32 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]

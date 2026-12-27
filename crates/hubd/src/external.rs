@@ -13,9 +13,11 @@ pub struct External {
     listener: UnixListener, all: Vec<One>, link: bool,
     /// Which sensor a measurement or a trace is taken from: the first that gives it, until its link breaks.
     giver: HashMap<String, Option<String>>,
+    /// Oxygen saturation is measured at two places at a time. Each sensor keeps its number until it is let go: the values of two places are never mixed.
+    spo2: [Option<Option<String>>; 2],
 }
 impl External {
-    pub fn new(listener: UnixListener) -> Self { External { listener, all: vec![], link: true, giver: HashMap::new() } }
+    pub fn new(listener: UnixListener) -> Self { External { listener, all: vec![], link: true, giver: HashMap::new(), spo2: [None, None] } }
     /// An adapter has said hello and is still there.
     pub fn ready(&self) -> bool { self.all.iter().any(|o| o.greeted && o.peer.is_some()) }
     /// A level that nobody has told for ten seconds is not known.
@@ -25,11 +27,18 @@ impl External {
             Some(hub_ipc::Sensor { dbm: s.dbm.filter(|_| o.link && now - at < 10_000), link: o.link, given_up: o.given_up, ..s })
         }).collect()
     }
-    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.link = true; }
+    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.spo2 = [None, None]; self.link = true; }
 }
 /// May `id` give `what`? A sensor that is silent loses its place to another one.
 fn gives(giver: &mut HashMap<String, Option<String>>, silent: &[Option<String>], what: &str, id: &Option<String>) -> bool {
     match giver.get(what) { Some(g) if g != id && !silent.contains(g) => false, _ => { giver.insert(what.into(), id.clone()); true } }
+}
+/// The number of `id` among the two saturations: its own, or the first that is free.
+fn place(spo2: &mut [Option<Option<String>>; 2], id: &Option<String>) -> Option<usize> {
+    if let Some(i) = spo2.iter().position(|s| s.as_ref() == Some(id)) { return Some(i); }
+    let i = spo2.iter().position(|s| s.is_none())?;
+    spo2[i] = Some(id.clone());
+    Some(i)
 }
 impl Adapter for External {
     fn source(&self) -> Source { Source::Live }
@@ -43,6 +52,7 @@ impl Adapter for External {
         let silent: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.link).map(|o| o.id.clone()).collect();
         let mut room = MOST.saturating_sub(self.all.iter().filter(|o| o.greeted && !o.given_up).count());
         let known: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.given_up).map(|o| o.id.clone()).collect();
+        for s in &mut self.spo2 { if s.as_ref().is_some_and(|s| !known.contains(s)) { *s = None; } }
         for (i, o) in self.all.iter_mut().enumerate() {
             let Some(p) = &mut o.peer else { continue };
             for m in p.receive::<FromSource>() {
@@ -57,8 +67,10 @@ impl Adapter for External {
                     FromSource::GivenUp => { if o.link { o.down = now; } o.link = false; o.given_up = true; }
                     FromSource::Sensor(s) => o.heard = Some((now, s)),
                     FromSource::Metric { name, value, validity, age_ms } => {
-                        let Some(param) = Param::from_name(&name) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
-                        if !gives(&mut self.giver, &silent, &name, &o.id) { continue; }
+                        // which of the two saturations it is, the hub decides
+                        let Some(mut param) = Param::from_name(&name).filter(|p| *p != Param::SpO2Second) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
+                        if param == Param::SpO2 { match place(&mut self.spo2, &o.id) { Some(0) => {} Some(_) => param = Param::SpO2Second, None => continue } }
+                        else if !gives(&mut self.giver, &silent, &name, &o.id) { continue; }
                         let validity = match (validity.as_str(), value) { ("sensor_off", _) => Validity::SensorOff, ("valid", Some(_)) => Validity::Valid, ("questionable", Some(_)) => Validity::Questionable, _ => Validity::Invalid };
                         out.push(Input::Metric(Metric { param, value: value.unwrap_or(f32::NAN), validity, at: now.saturating_sub(age_ms), source: Source::Live }));
                     }
@@ -125,6 +137,29 @@ mod tests {
         says(&mut b, &HR.replace("70", "90")); assert!(r.poll(20).0.is_empty());
         says(&mut a, r#"{"t":"link","up":false}"#); r.poll(20);
         says(&mut b, &HR.replace("70", "90")); assert_eq!(r.poll(20).0, [90.0]);
+    }
+    #[test] fn two_saturations_keep_their_numbers_and_are_never_mixed() {
+        let mut r = Rig::new("spo2"); let (mut a, mut b, mut c) = (r.sensor("A"), r.sensor("B"), r.sensor("C")); r.poll(20);
+        let says_o2 = |s: &mut UnixStream, v: u32| says(s, &HR.replace("HR", "SpO2").replace("70", &v.to_string()));
+        let got = |r: &mut Rig| { r.now += 20; r.x.poll(r.now).iter().filter_map(|i| if let Input::Metric(m) = i { Some((m.param, m.value as u32)) } else { None }).collect::<Vec<_>>() };
+        says_o2(&mut a, 97); got(&mut r);
+        says_o2(&mut b, 93); says_o2(&mut c, 80); assert_eq!(got(&mut r), [(Param::SpO2Second, 93)]);
+        // the first is silent: its place stays empty
+        says(&mut a, r#"{"t":"link","up":false}"#); r.poll(20);
+        says_o2(&mut b, 92); says_o2(&mut c, 80); assert_eq!(got(&mut r), [(Param::SpO2Second, 92)]);
+        // given up: a new one gets its number, with its very first word
+        says(&mut a, r#"{"t":"given_up"}"#); drop((a, c)); r.poll(20);
+        let mut d = r.sensor("D"); says_o2(&mut d, 99); says_o2(&mut b, 91);
+        assert_eq!(got(&mut r), [(Param::SpO2Second, 91), (Param::SpO2, 99)]);
+        says(&mut d, &HR.replace("HR", "SpO2 2")); assert!(got(&mut r).is_empty());
+    }
+    #[test] fn two_saturations_that_start_at_the_same_moment_get_a_number_each() {
+        let mut r = Rig::new("both"); let (mut a, mut b) = (r.sensor("A"), r.sensor("B"));
+        for _ in 0..3 {
+            says(&mut a, &HR.replace("HR", "SpO2")); says(&mut b, &HR.replace("HR", "SpO2").replace("70", "90")); r.now += 20;
+            let got: Vec<_> = r.x.poll(r.now).iter().filter_map(|i| if let Input::Metric(m) = i { Some((m.param, m.value as u32)) } else { None }).collect();
+            assert_eq!(got, [(Param::SpO2, 70), (Param::SpO2Second, 90)]);
+        }
     }
     #[test] fn giving_up_does_not_end_the_alarm_but_a_new_sensor_does() {
         let mut r = Rig::new("up"); let mut a = r.sensor("A"); r.poll(20);
