@@ -5,6 +5,7 @@
 //! imxcraft-update keys DIR | pack OUT --key FILE --product P --number N --version V [--notes-fi T --notes-en T] FILE… | check FILE --public FILE
 //!
 //! This program is not in the packages it installs: the one that is known to work judges the new ones.
+mod fetch;
 mod package;
 mod slots;
 use hub_ipc::{DIR, FromHub, Peer, State, Text, UPDATE, UPDATE_DO, Update, UpdateDo, UpdatePhase};
@@ -104,13 +105,18 @@ impl Daemon {
         let mut done = None::<Instant>;
         match self.slots.recover()? { After::GoOn(t) => { eprintln!("{} is still on trial, start {}", t.version, t.starts); self.judge(&t, false)?; } After::Back => { eprintln!("too many starts on trial: the version before is back"); self.start_units(); } After::Nothing => {} }
         let (mut best, mut looked, mut seen) = (None, None::<Instant>, None);
+        let mut net = fetch::Net::new(&self.product);
         loop {
             self.hub.look();
             let stamp = fs::metadata(INBOX).and_then(|m| m.modified()).ok();
             if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) || stamp != seen { best = self.best(); looked = Some(Instant::now()); seen = fs::metadata(INBOX).and_then(|m| m.modified()).ok(); }
             let mut book = self.slots.book();
             if let Some(t) = &book.told && t.ok && done.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(10) { book.told = None; done = None; self.slots.write(&book)?; }
-            let offer = best.as_ref().map(|(_, m): &(PathBuf, Manifest)| Update { number: m.number, version: m.version.clone(), notes: m.notes.clone(), ..Default::default() });
+            let free = self.hub.free();
+            if let Some(n) = &mut net { let here = best.as_ref().map(|(_, m): &(PathBuf, Manifest)| m.number); n.step(free, |m| m.product == self.product && Some(m.number) != here && self.slots.wanted(m), &self.public, INBOX); }
+            // what waits on the server is told of only while sensors keep it from being fetched
+            let far = net.as_ref().and_then(|n| n.waits()).filter(|m| !free && best.as_ref().is_none_or(|(_, b): &(PathBuf, Manifest)| b.number < m.number) && self.slots.wanted(m)).map(|m| (PathBuf::new(), m.clone()));
+            let offer = far.as_ref().or(best.as_ref()).map(|(_, m)| Update { number: m.number, version: m.version.clone(), notes: m.notes.clone(), ..Default::default() });
             self.tell(match &book.told { Some(t) => Some(Update { phase: if t.ok { UpdatePhase::Done } else { UpdatePhase::RolledBack }, version: t.version.clone(), ..Default::default() }), None => offer });
             if let Ok(b) = fs::read(UPDATE_DO) {
                 let _ = fs::remove_file(UPDATE_DO);

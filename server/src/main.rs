@@ -10,6 +10,7 @@
 //!   DEVICES       file: a line per board, `name sha256-of-token`; read again when it changes
 //!   WEB           folder of the page
 //!   FRONT         address of the web server in front: only it may ask for the page, and it says who is signed in (X-Authentik-Username)
+//!   UPDATES       folder of signed update packages, `PRODUCT.imxup`; without it there are none
 //!   PG, PG_CA     tokio-postgres connection string and the CA's certificate file; without PG nothing is kept
 mod store;
 use axum::{Json, Router, body::Bytes, extract::{ConnectInfo, Path, Query, State as Shared, ws::{Message, WebSocket, WebSocketUpgrade}}, http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response}, routing::get};
@@ -26,7 +27,7 @@ struct Board { out: broadcast::Sender<Arc<str>>, now: Mutex<Now> }
 #[derive(Default)]
 struct Now { state: Option<Arc<str>>, waves: VecDeque<(Instant, Arc<str>)>, connection: u64, since_ms: i64, rtt_ms: Option<f32> }
 struct App { /// What one hub asks of the others about a sensor: who sent it, and the line.
-    between: broadcast::Sender<(String, Arc<str>)>, boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, front: IpAddr, page: String }
+    between: broadcast::Sender<(String, Arc<str>)>, boards: Mutex<HashMap<String, Arc<Board>>>, store: Option<store::Store>, devices: String, web: std::path::PathBuf, updates: Option<std::path::PathBuf>, front: IpAddr, page: String }
 type S = Shared<Arc<App>>;
 
 impl App {
@@ -42,8 +43,25 @@ impl App {
 }
 fn no() -> Response { StatusCode::FORBIDDEN.into_response() }
 
-async fn ingest(Shared(app): S, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
+#[derive(serde::Deserialize)]
+struct Fetch { update: Option<String>, #[serde(default)] from: u64 }
+/// One piece of a package. Boards look at the signature: here it is only handed out, to boards that are known.
+const PIECE: u64 = 512 * 1024;
+fn piece(dir: &std::path::Path, product: &str, from: u64) -> std::io::Result<(u64, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    if product.is_empty() || !product.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err(std::io::ErrorKind::NotFound.into()); }
+    let mut f = std::fs::File::open(dir.join(format!("{product}.imxup")))?;
+    let all = f.metadata()?.len();
+    let mut b = vec![]; f.seek(SeekFrom::Start(from))?; f.take(PIECE).read_to_end(&mut b)?;
+    Ok((all, b))
+}
+
+async fn ingest(Shared(app): S, h: HeaderMap, Query(q): Query<Fetch>, ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>) -> Response {
     let Some(name) = app.device(&h) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if let Some(product) = q.update {
+        return match app.updates.as_ref().map(|d| piece(d, &product, q.from)) { Some(Ok((all, b))) => ([("x-size", all.to_string())], b).into_response(), _ => StatusCode::NOT_FOUND.into_response() };
+    }
+    let ws = match ws { Ok(ws) => ws, Err(e) => return e.into_response() };
     ws.max_message_size(256 * 1024).on_upgrade(move |s| board(app, name, s))
 }
 async fn board(app: Arc<App>, name: String, ws: WebSocket) {
@@ -206,7 +224,7 @@ async fn main() {
     let mut sum = Sha256::new();
     for f in ["index.html", "page.js", "monitor_web_bg.wasm"] { sum.update(std::fs::read(web.join(f)).unwrap_or_default()); }
     let page = sum.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let app = Arc::new(App { between: broadcast::channel(64).0, boards: Default::default(), store, page, devices: var("DEVICES").expect("DEVICES"), web, front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
+    let app = Arc::new(App { between: broadcast::channel(64).0, boards: Default::default(), store, page, devices: var("DEVICES").expect("DEVICES"), web, updates: var("UPDATES").map(Into::into), front: var("FRONT").expect("FRONT").parse().expect("FRONT") });
     let r = Router::new().route("/ingest", get(ingest)).route("/live", get(live)).route("/api/boards", get(boards)).route("/api/history", get(history))
         .route("/healthz", get(async |Shared(a): S| if a.store.as_ref().is_none_or(|s| s.up()) { (StatusCode::OK, "ok") } else { (StatusCode::SERVICE_UNAVAILABLE, "no database") }))
         .route("/", get(file)).route("/{name}", get(file)).with_state(app);
