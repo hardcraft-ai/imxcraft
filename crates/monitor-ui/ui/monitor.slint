@@ -69,7 +69,7 @@ export component Monitor inherits Window {
         TouchArea { clicked => { root.next-scenario(); } }
     }
     Small { x: 10px; y: 70px; text: "DEMO-0001"; color: Ink.text; }
-    Small { x: 170px; y: 70px; width: 150px; overflow: elide; text: root.scenario; }
+    Small { x: 168px; y: 70px; width: 157px; overflow: elide; text: root.scenario; }
     // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
     // bright: connected; dim: allowed, nobody there; struck through: switched off
     Small { x: 326px; y: 70px; text: "AI"; color: root.ai-on && root.ai-here ? #a99be8 : #8a7b69; }
