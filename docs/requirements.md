@@ -23,6 +23,7 @@ standard, and meeting them proves nothing about safety. Numbers are never used a
 | DAT-07 | A gap in a trace is drawn as a gap |
 | MOD-04 | The source (simulated, recorded, live) is told by the source, never by a user interface |
 | MOD-05, 06 | A nomenclature code only when confirmed; units as UCUM codes |
+| HAL-20 | A sensor in use is handed over to another hub that is shown its label: the first lets it go only to a hub that proves it has the key, no alarm comes of it, and the stored measurements go on without a gap |
 | HAL-01, 03 | A sensor adapter is a separate program behind one interface; an unknown protocol version is refused visibly |
 | HAL-06 | Touch is read straight from the kernel |
 | HAL-08 | The simulator gives the same data for the same seed |

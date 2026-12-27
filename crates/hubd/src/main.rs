@@ -32,7 +32,7 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 fn prio(p: Priority) -> String { match p { Priority::High => "high", Priority::Medium => "medium", Priority::Low => "low" }.into() }
 
 /// Older than this when it comes, a value is told to the views by itself: the state, once a second there, would miss it.
-const LATE_MS: u64 = 1_000;
+const LATE_MS: u64 = 300;
 /// The simulator is known by type: only it has scenarios, so nothing can start one on live data (AI-04).
 enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool, profile: Arc<Profile> } }
 impl Feed {

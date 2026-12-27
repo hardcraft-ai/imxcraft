@@ -34,3 +34,11 @@ Measured on an i.MX 7Dual with a Pico W sensor (a power cut of the sensor, three
 
 A sensor that is lost is looked for three minutes (`sensor-link --search`). Then it is let go, the alarm stays, and the person shows a label to the
 camera: the same sensor or another. Four sensors fit at a time.
+
+## Handover
+
+A hub's battery is running out: show the sensor's label to another hub. It asks through the server who holds the sensor, the holder checks the
+asker's proof (made with the label's key, which the server never sees) and lets go, and the new hub connects. Measured over three handovers in a
+row: 1.6 s from the label to measurements on the new screen, of which 1.1 s is the pairing's arithmetic in the Pico. The sensor keeps what it
+measures meanwhile, up to six seconds, and the trace in the database went on from one hub to the other within 6 ms. Without the
+server a sensor is moved by letting it go on the first hub's screen.
