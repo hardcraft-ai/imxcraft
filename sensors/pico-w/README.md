@@ -30,6 +30,11 @@ makes the old label useless.
 The LED tells the state (short flash: waiting, on: paired, fast: no label), and the USB serial port prints a line a second.
 `bootsel` on that port goes back to BOOTSEL.
 
+## Test on the bench
+
+`tools/handover-test.py SENSOR root@hub-1 root@hub-2` moves a paired sensor between two hubs without hands and fails if one move
+does: run it after a change to the pairing, on either side.
+
 ## Pairing
 
 1. The person opens **+ Sensor** on the hub's screen, or presses the board's button, and shows the label to the camera.
