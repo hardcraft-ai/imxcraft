@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "updater"
+description = "Signed updates of the board's programs: two versions side by side, a trial, and the way back"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "imxcraft-update"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hub-ipc = { path = "../hub-ipc" }
+ring = "0.17"
+flate2 = "1"

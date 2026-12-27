@@ -7,6 +7,7 @@
 mod desk;
 mod external;
 mod sound;
+mod update;
 mod wifi;
 use hub_ipc::{Alert, Bucket, DIR, FromHub, Peer, State, ToHub, Value};
 use hub_core::*;
@@ -64,6 +65,12 @@ fn battery(path: &str) -> Option<hub_ipc::Battery> {
     (fresh && b.percent <= 100).then_some(b)
 }
 
+/// For the updater; whole or not at all.
+fn answer(d: &hub_ipc::UpdateDo) {
+    let part = format!("{}.part", hub_ipc::UPDATE_DO);
+    let _ = std::fs::write(&part, serde_json::to_vec(d).expect("plain data")).and_then(|_| std::fs::rename(&part, hub_ipc::UPDATE_DO));
+}
+
 fn notice(path: &str) -> Option<String> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
@@ -95,6 +102,7 @@ fn rules(e: &Engine, f: &Profile) -> Vec<hub_ipc::Rule> {
     }).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn state(e: &Engine, f: &Profile, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, wifi: &wifi::Watch, now: u64, epoch: u64) -> State {
     let measured = |p| e.shown(p, now) != Shown::NotMeasured;
     let places = f.places(measured);
@@ -121,7 +129,7 @@ fn state(e: &Engine, f: &Profile, sim: &mut Feed, desk: &desk::Desk, battery: &O
     let scenario = sim.sim().map(|s| (s.scenario().id.clone(), s.scenario().name.clone()));
     State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
         scenario: scenario.as_ref().map(|s| s.0.clone()), scenario_name: scenario.map(|s| s.1), banner: f.banner.clone(), sweep: f.sweep.clone(), traces: f.traces.iter().map(|t| hub_ipc::TraceName { kind: t.kind.clone(), label: t.label.clone() }).collect(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensors: sim.sensors(now), notice: notice(hub_ipc::NOTICE) }
+        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensors: sim.sensors(now), notice: notice(hub_ipc::NOTICE), ..Default::default() }
 }
 
 /// What somebody who changes a limit wants to know: which alarms come, and when.
@@ -151,7 +159,7 @@ fn main() {
     let epoch = mono();
     let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: external::External::new(listen("source.sock", 0o660), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
     let mut engine = Engine::new(f.rules(), Ageing::default());
-    let mut desk = desk::Desk::new();
+    let (mut desk, mut fresh) = (desk::Desk::new(), update::Desk::default());
     let mut history = History { rows: VecDeque::new() };
     let (mut uis, mut agents, mut views): (Vec<Peer>, Vec<Peer>, Vec<Peer>) = (vec![], vec![], vec![]);
     let mut charge = battery(hub_ipc::BATTERY);
@@ -183,6 +191,13 @@ fn main() {
         }
         // the last sensor went to another hub: as when the person lets it go here
         if let Feed::Auto { adapter, live: true, .. } = &mut feed && adapter.emptied() { other |= feed.simulator(); }
+        // A sensor that was paired before hubd was started again takes a moment to come back: nothing is offered before that.
+        if now / 200 > prev / 200 {
+            let old = fresh.shown();
+            let sensors = feed.sensors(now).len().max(!matches!(feed, Feed::Auto { live: false, .. } | Feed::Sim(_)) as usize);
+            fresh.look(hub_ipc::update(hub_ipc::UPDATE).filter(|u| u.phase != hub_ipc::UpdatePhase::Available || now > 10_000), sensors, &charge, now);
+            changed |= fresh.shown() != old;
+        }
         // the person at the device
         let mut shot_done = false;
         for p in &mut uis { for m in p.receive::<ToHub>() {
@@ -195,6 +210,8 @@ fn main() {
                 ToHub::ResumeAudio => { engine.resume_audio(now); Ok(()) }
                 ToHub::Scenario { id } => feed.start(&id, now),
                 ToHub::NextScenario => feed.sim().map(|s| s.next(now)).ok_or("NotASimulator".into()),
+                ToHub::UpdateNow => { let r = fresh.go(); note(now, format!("Update by device user: {r:?}")); r.map(|d| answer(&d)) }
+                ToHub::UpdateLater => { if let Some(d) = fresh.later(now) { answer(&d); } Ok(()) }
                 ToHub::UseSimulator => if feed.simulator() { other = true; Ok(()) } else { Err("NoSensorInUse".into()) },
                 ToHub::AgentEnabled { on } => { desk.enable(on); note(now, format!("AgentEnabled {on}")); Ok(()) }
                 ToHub::DismissText => { desk.clear(); Ok(()) }
@@ -255,7 +272,7 @@ fn main() {
         if faults != told { told = faults; changed = true; }
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(state(&engine, &f, &mut feed, &desk, &charge, &radio, now, epoch));
+            let m = FromHub::State(State { update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..state(&engine, &f, &mut feed, &desk, &charge, &radio, now, epoch) });
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }

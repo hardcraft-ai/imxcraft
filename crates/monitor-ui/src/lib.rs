@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the monitor's screen looks like: the scene, the trace, and how the hub's state is put on them. The board and a
 //! browser (`monitor-web`) draw with this same code. Nothing here decides about alarms.
-use hub_ipc::{PairPhase, PairState, State};
+use hub_ipc::{PairPhase, PairState, State, UpdatePhase};
 use panel::{Screen, Sweep, Xrgb};
 use slint::ComponentHandle;
 use std::collections::VecDeque;
@@ -45,8 +45,8 @@ impl Trace {
     }
 }
 /// What must not stay on the screen when the hub is silent.
-pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.agent.text = None; last.agent.proposal = None; }
-pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() }
+pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.update = last.update.take().filter(|u| u.phase.busy()); last.agent.text = None; last.agent.proposal = None; }
+pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
 
 /// What stands at a place of the screen.
 fn reading(s: &State, place: &str, fi: bool) -> Reading {
@@ -68,7 +68,7 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
     ui.set_pairing(p.open);
     ui.set_pair_sensor(p.sensor.as_str().into());
-    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near" }.into());
+    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating" }.into());
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -136,6 +136,10 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
     ui.set_battery(last.battery.as_ref().map_or(-1, |b| b.percent as i32)); ui.set_battery_text(last.battery.as_ref().map(|b| battery_text(b, fi)).unwrap_or_default().into());
     let (bars, text) = last.wifi.as_ref().map_or((-1, String::new()), |w| wifi_view(w, fi)); ui.set_wifi_bars(bars); ui.set_wifi_text(text.into());
     ui.set_notice(last.notice.as_deref().unwrap_or("").into());
+    let u = last.update.as_ref();
+    ui.set_update_phase(u.map_or("", |u| match u.phase { UpdatePhase::Available => "available", UpdatePhase::Installing => "installing", UpdatePhase::Trial => "trial", UpdatePhase::Done => "done", UpdatePhase::RolledBack => "rolled_back" }).into());
+    if let Some(u) = u { ui.set_update_version(u.version.as_str().into()); ui.set_update_notes(u.notes.get(fi).into()); ui.set_update_percent(u.percent as i32); }
+    ui.set_update_blocked(u.and_then(|u| u.blocked.as_deref()).unwrap_or("").into());
     ui.set_pause_left(last.audio_pause_left_s.unwrap_or(0) as i32);
     ui.set_ai_on(last.agent.enabled); ui.set_ai_here(last.agent.client.is_some());
     ui.set_ai_text(last.agent.text.as_deref().map(|t| format!("{t} ({})", last.agent.model.as_deref().unwrap_or("?"))).unwrap_or_default().into());
@@ -161,13 +165,27 @@ mod tests {
             let s = State { source: "live".into(), ..state(Some((p, "active")), AgentView::default()) };
             let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, sensor: "6D08".into(), ..Default::default() }, &mut 0); screen.draw_ui(); screen };
             let plain = draw(PairPhase::Closed);
-            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved, PairPhase::Near] {
+            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved, PairPhase::Near, PairPhase::Updating] {
                 let q = draw(phase);
                 assert!(q.ram[..227 * 480] == plain.ram[..227 * 480] && q.ram[649 * 480..] == plain.ram[649 * 480..] && q.ram != plain.ram, "{phase:?}");
                 assert_eq!(count(&q, colour, 226..800), 0);
                 if phase == PairPhase::Near && let Ok(p) = std::env::var("PICTURES") { q.save_ppm(&format!("{p}/near.ppm")).unwrap(); }
             }
         }
+    }
+    #[test] fn an_update_covers_only_the_trace_and_never_a_question() {
+        use hub_ipc::Update;
+        let u = |phase, blocked: Option<&str>| Some(Update { phase, number: 7, version: "0.2.0".into(), notes: Text::new("Nopeampi paritus", "Faster pairing"), percent: 40, blocked: blocked.map(str::to_string) });
+        for (n, up) in [("free", u(UpdatePhase::Available, None)), ("sensor", u(UpdatePhase::Available, Some("sensor"))), ("battery", u(UpdatePhase::Available, Some("battery"))), ("installing", u(UpdatePhase::Installing, None)), ("trial", u(UpdatePhase::Trial, None)), ("done", u(UpdatePhase::Done, None)), ("back", u(UpdatePhase::RolledBack, None))] {
+            for (p, _) in ALARM { for fi in [true, false] {
+                let plain = render(&state(Some((p, "active")), AgentView::default()), fi);
+                let q = render(&State { update: up.clone(), ..state(Some((p, "active")), AgentView::default()) }, fi);
+                assert!(q.ram[..486 * 480] == plain.ram[..486 * 480] && q.ram[649 * 480..] == plain.ram[649 * 480..] && q.ram != plain.ram, "{n}");
+                if fi && p == "low" && let Ok(d) = std::env::var("PICTURES") { q.save_ppm(&format!("{d}/update-{n}.ppm")).unwrap(); }
+            } }
+        }
+        let ask = AgentView { proposal: Some(Proposal { id: 1, text: "Ovi avattiin".into() }), ..Default::default() };
+        assert!(render(&State { update: u(UpdatePhase::Available, None), ..state(None, ask.clone()) }, true).ram == render(&state(None, ask), true).ram);
     }
     #[test] fn a_fourth_value_takes_a_place_of_its_own() {
         let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("left", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(Value { number: 2, ..value("fourth", v, how) }); } render(&s, true) };

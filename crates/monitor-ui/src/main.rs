@@ -47,6 +47,7 @@ fn main() {
     // the switch answers with a word, for the row it is on is small
     let switched = Rc::new(RefCell::new(None::<(bool, u64)>));
     let (a, w) = (asked.clone(), switched.clone()); ui.on_ai_switch(move |on| { a.borrow_mut().push(ToHub::AgentEnabled { on }); *w.borrow_mut() = Some((on, monotonic_ms())); });
+    let a = asked.clone(); ui.on_update(move |yes| a.borrow_mut().push(if yes { ToHub::UpdateNow } else { ToHub::UpdateLater }));
     let a = asked.clone(); ui.on_dismiss(move || a.borrow_mut().push(ToHub::DismissText));
     let waiting = Rc::new(RefCell::new(0));
     let (a, n) = (asked.clone(), waiting.clone()); ui.on_decide(move |accept| a.borrow_mut().push(ToHub::Decide { id: *n.borrow(), accept }));

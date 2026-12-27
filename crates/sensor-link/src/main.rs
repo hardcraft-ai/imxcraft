@@ -88,6 +88,7 @@ impl Drop for Camera {
     fn drop(&mut self) { unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM) }; let _ = self.child.wait(); }
 }
 
+fn updating() -> bool { hub_ipc::update(hub_ipc::UPDATE).is_some_and(|u| u.phase.busy()) }
 fn random() -> [u8; 16] { let mut b = [0; 16]; std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom"); b }
 
 /// What came from the sensor, as hubd wants it.
@@ -266,6 +267,7 @@ fn main() {
             if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { ear.leave(s.label.address); s.free.store(true, Relaxed); agent.forget(&s.label.address.map(|b| format!("{b:02X}")).join(":")); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
+            else if updating() { state.phase = PairPhase::Updating; until = Instant::now() + Duration::from_secs(4); }
             else if camera.is_none() {
                 until = Instant::now() + LOOK;
                 state.phase = PairPhase::Looking;
@@ -333,6 +335,8 @@ fn main() {
         let mut ended = false;
         if let Some(c) = &camera { for s in c.seen.try_iter() { match s { Seen::Frame => {} Seen::Ended => ended = true, Seen::Code(t) => match Label::parse(&t) { Some(l) => { found = Some(l); by_tag = false; } None => state.phase = PairPhase::OtherCode } } } }
         if ended { camera = None; state.phase = PairPhase::NoCamera; until = Instant::now() + Duration::from_secs(4); }
+        // the label was read in time, but the hub is about to be started again: the sensor would be cut off at once
+        if found.is_some() && updating() { (found, camera) = (None, None); (state.open, state.phase, until) = (true, PairPhase::Updating, Instant::now() + Duration::from_secs(4)); }
         if let Some(l) = found {
             camera = None;
             sensors.retain(|s| s.label.address != l.address);

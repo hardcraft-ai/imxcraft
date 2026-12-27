@@ -59,6 +59,7 @@ export component Monitor inherits Window {
     in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text; in property <string> notice;
     in property <string> trace;
     in property <bool> pairing; in property <string> pair-phase; in property <string> pair-sensor; callback pair-near(); in property <image> pair-picture; in property <bool> pair-seen;
+    in property <string> update-phase; in property <string> update-version; in property <string> update-notes; in property <string> update-blocked; in property <int> update-percent; callback update(bool);
     callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
 
@@ -123,6 +124,33 @@ export component Monitor inherits Window {
         Text { x: 12px; y: 36px; width: 448px; height: 120px; text: root.ai-text; font-size: 26px; color: white; wrap: word-wrap; overflow: elide; }
         TouchArea { clicked => { root.dismiss(); } }
     }
+    property <bool> update-asks: root.update-phase == "available" && root.update-blocked == "";
+    property <bool> update-busy: root.update-phase == "installing" || root.update-phase == "trial";
+    // An update: only over the trace. While a sensor is paired it can be read and put away, but not started.
+    if root.update-phase != "" && root.proposal == "": Rectangle { x: 4px; y: 488px; width: 472px; height: 160px; background: #33291f; border-color: Ink.text; border-width: 3px; border-radius: 8px;
+        TouchArea { }
+        Text { x: 12px; y: 6px; width: 448px; font-size: 26px; font-weight: 700; color: Ink.text; overflow: elide; horizontal-alignment: center;
+            text: root.update-phase == "available" ? (Tr.fi ? "Päivitys " : "Update ") + root.update-version + (Tr.fi ? " saatavilla" : " is available")
+                : root.update-phase == "installing" ? (Tr.fi ? "Päivitetään " : "Updating ") + root.update-percent + " %"
+                : root.update-phase == "trial" ? (Tr.fi ? "Otetaan käyttöön " : "Starting ") + root.update-version
+                : root.update-phase == "done" ? (Tr.fi ? "✓ Päivitetty: " : "✓ Updated: ") + root.update-version
+                : (Tr.fi ? "Päivitys ei onnistunut" : "The update did not work"); }
+        if !root.update-asks && !root.update-busy: Small { x: 12px; y: 40px; width: 448px; height: 60px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+            text: root.update-blocked == "sensor" ? (Tr.fi ? "Irrota anturit, niin sen voi asentaa" : "Let the sensors go to install it")
+                : root.update-blocked == "battery" ? (Tr.fi ? "Akku on vähissä, kytke laturi" : "Low battery, connect the charger")
+                : root.update-phase == "rolled_back" ? (Tr.fi ? "Edellinen versio on taas käytössä" : "The version before is in use again") : root.update-notes; }
+        if root.update-busy: Rectangle { x: 30px; y: 62px; width: 412px; height: 26px; border-width: 3px; border-color: Ink.text; border-radius: 6px;
+            Rectangle { x: 6px; y: 6px; height: 14px; width: 400px * (root.update-phase == "trial" ? 100 : root.update-percent) / 100; background: Ink.text; } }
+        if root.update-busy: Small { x: 12px; y: 104px; width: 448px; horizontal-alignment: center; text: Tr.fi ? "Näyttö voi käydä hetken pois" : "The screen may go off for a moment"; }
+        if root.update-asks: Small { x: 12px; y: 36px; width: 448px; horizontal-alignment: center; overflow: elide; text: root.update-notes; }
+        if root.update-asks: Rectangle { x: 0; y: 68px; width: 472px; height: 88px;
+            for yes in [true, false]: Rectangle { x: yes ? 10px : 251px; y: 0; width: 211px; height: 86px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: u.pressed ? #6b5d4d : #33291f;
+                Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Päivitä" : "Update") : (Tr.fi ? "Myöhemmin" : "Later"); font-size: 33px; font-weight: 700; color: Ink.text; }
+                u := TouchArea { clicked => { root.update(yes); } } } }
+        if !root.update-asks && !root.update-busy: Rectangle { x: 131px; y: 100px; width: 210px; height: 54px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: seen.pressed ? #6b5d4d : #33291f;
+            Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Selvä" : "All right"; font-size: 26px; font-weight: 700; color: Ink.text; }
+            seen := TouchArea { clicked => { root.update(false); } } }
+    }
     // a word from the device itself; it may lie over an agent's text, never over a question
     if root.notice != "" && root.proposal == "": Rectangle { x: 4px; y: 488px; width: 472px; height: 160px; background: #33291f; border-color: Ink.text; border-width: 3px; border-radius: 8px;
         Text { x: 12px; y: 6px; width: 448px; height: 148px; vertical-alignment: center; horizontal-alignment: center; text: root.notice; font-size: 33px; font-weight: 700; color: Ink.text; wrap: word-wrap; overflow: elide; } }
@@ -149,6 +177,7 @@ export component Monitor inherits Window {
                     : root.pair-phase == "tag_tied" ? (Tr.fi ? "✓ Kortti liitetty tähän anturiin" : "✓ The tag stands for this sensor now")
                     : root.pair-phase == "tag_unknown" ? (Tr.fi ? "Vieras kortti. Näytä ensin anturin QR-koodi, sitten kortti" : "Unknown tag. Show the sensor's QR code first, then the tag")
                     : root.pair-phase == "tag_changes" ? (Tr.fi ? "Tämän kortin numero vaihtuu, sitä ei voi liittää" : "This tag's number changes, it cannot be used")
+                    : root.pair-phase == "updating" ? (Tr.fi ? "Laitetta päivitetään. Yritä hetken kuluttua" : "The hub is being updated. Try again in a moment")
                     : root.pair-phase == "refused" ? (Tr.fi ? "Anturi ei hyväksynyt koodia" : "The sensor did not accept the code")
                     : root.pair-phase == "full" ? (Tr.fi ? "Neljä anturia on jo käytössä" : "Four sensors are already in use")
                     : root.pair-phase == "not_found" ? (Tr.fi ? "Anturi ei vastaa. Onko siinä virta?" : "The sensor does not answer. Is it on?")

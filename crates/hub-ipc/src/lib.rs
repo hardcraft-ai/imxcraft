@@ -77,6 +77,10 @@ pub struct State {
     #[serde(default)] pub sensors: Vec<Sensor>,
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
+    /// A new version of the programs, as long as the person has something to know or to decide about it.
+    #[serde(default)] pub update: Option<Update>,
+    /// The screen has been heard within the last two seconds.
+    #[serde(default)] pub screen: bool,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct TraceName { pub kind: String, pub label: Text }
@@ -114,6 +118,8 @@ pub enum ToHub {
     UseSimulator,
     /// The next scenario of the simulator.
     NextScenario,
+    /// Yes to the update that is offered; not now, or: seen.
+    UpdateNow, UpdateLater,
     // both, simulator only
     Scenario { id: String },
     // agent
@@ -148,6 +154,34 @@ pub struct Sensor {
 /// A short text from one of the board's own programs, for example a tag that was read: plain UTF-8, shown for [`NOTICE_S`] seconds after it was written.
 pub const NOTICE: &str = "/run/imxcraft/notice.txt";
 pub const NOTICE_S: u64 = 4;
+
+/// Written by the updater (crate `updater`), at least every ten seconds; hubd ignores an older file.
+pub const UPDATE: &str = "/run/imxcraft/update.json";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Update {
+    pub phase: UpdatePhase, pub number: u64, pub version: String, #[serde(default)] pub notes: Text,
+    /// While it is being installed.
+    #[serde(default)] pub percent: u8,
+    /// Set by hubd, why it cannot be installed now: `sensor` (one is paired; also one whose link is lost) or `battery`.
+    #[serde(default)] pub blocked: Option<String>,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase { #[default] Available, Installing, /// In use, but it has yet to show that it works.
+    Trial, Done, /// It did not work: the version before is in use again.
+    RolledBack }
+impl UpdatePhase { /// Nothing new may be begun with the board.
+    pub fn busy(self) -> bool { matches!(self, UpdatePhase::Installing | UpdatePhase::Trial) } }
+/// The updater's file, if somebody is renewing it.
+pub fn update(path: &str) -> Option<Update> {
+    let fresh = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().is_ok_and(|t| t.as_secs() < 60);
+    if fresh { serde_json::from_slice(&std::fs::read(path).ok()?).ok() } else { None }
+}
+/// The person's answer, from hubd to the updater, which takes the file away. The updater looks for paired sensors itself as well.
+pub const UPDATE_DO: &str = "/run/imxcraft/update.do";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum UpdateDo { Go { number: u64 }, Seen }
 
 pub const SOURCE_PROTOCOL: u32 = 1;
 /// From a sensor adapter. Ages are relative, so that the adapter needs no common clock.
@@ -209,7 +243,8 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
     TagChanges, /// The tag's sensor is connected already.
     Already, /// The label was shown to another hub, which has the sensor now.
     Moved, /// `sensor` is held against the hub: pair it?
-    Near }
+    Near, /// The programs are being updated: no sensor is paired meanwhile.
+    Updating }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String }
