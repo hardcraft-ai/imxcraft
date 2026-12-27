@@ -149,6 +149,11 @@ impl Drop for Sensor { fn drop(&mut self) { self.stop.store(true, Relaxed); } }
 /// The kernel's own 30 to 50 ms between two radio moments makes a pairing of some twenty messages slow, and every measurement
 /// wait. Set each time: a radio that has been started again has its defaults back. In units of 1.25 ms, 15 to 20 ms.
 fn short_interval() { for (n, v) in [("min", "12"), ("max", "16")] { let _ = std::fs::write(format!("/sys/kernel/debug/bluetooth/hci0/conn_{n}_interval"), v); } }
+/// At start-up the board's Bluetooth may come some seconds after us.
+fn first_radio() -> (std::sync::Arc<nearby::Radio>, std::sync::mpsc::Receiver<([u8; 6], i32)>) {
+    let start = Instant::now();
+    loop { match nearby::listen() { Ok(r) => return r, Err(_) if start.elapsed() < Duration::from_secs(60) => std::thread::sleep(Duration::from_millis(200)), Err(e) => panic!("Bluetooth: {e}") } }
+}
 
 fn session(label: &Label, radio: &nearby::Radio, over: &AtomicBool, hub: &mut Option<Peer>, limit: Duration, mut paired: impl FnMut()) -> Result<(), Refusal> {
     let started = Instant::now();
@@ -237,7 +242,7 @@ fn main() {
     let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(std::fs::read_to_string(TAGS).ok().as_deref(), Box::new(|t| keep(TAGS, t)), random, std::fs::read_to_string(TAGS_KEY).ok().as_deref()), None::<(Label, Instant)>, false);
     let mut asked = None::<(String, Instant)>; // a tag, until the server has told what it stands for
     let (radio, heard, mut ear) = match args.iter().position(|a| a == "--nearby") {
-        Some(i) => { let (r, h) = nearby::listen().expect("Bluetooth"); (r, Some(h), Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
+        Some(i) => { let (r, h) = first_radio(); (r, Some(h), Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
         None => (nearby::off(), None, Ear::new(0)),
     };
     // a sensor nearby: asked from the server as a tag that has the sensor's address for its number, which no tag has; then the person
