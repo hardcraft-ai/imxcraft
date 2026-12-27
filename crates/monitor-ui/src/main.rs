@@ -99,7 +99,7 @@ fn main() {
         show(&ui, &last, mono, local_time(), fi);
         let word = switched.borrow().filter(|(on, at)| *on == last.agent.enabled && mono - at < 3_000 && last.notice.is_none());
         if let Some((on, _)) = word { ui.set_notice(ai_text(on, fi).into()); }
-        show_pairing(&ui, &pair, &mut picture);
+        show_pairing(&ui, &pair, &mut picture, || std::fs::read(hub_ipc::PREVIEW).ok());
         // without a lamp to put out, the picture goes on
         let want = if lamp.is_some() { rest.light(&last, ok, mono) } else { Light::Full };
         if want == Light::Off && !shot { if want != lit { lit = want; if let Some(l) = &lamp { l.off(); } screen.power(false); trace.wipe(&mut screen); } trace.forget(); continue; }

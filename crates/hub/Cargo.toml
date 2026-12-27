@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "hub"
+description = "What every hub does, whatever it runs on: takes measurements from its sensors, tells its state, knows its sounds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
+hub-core = { path = "../hub-core" }
+hub-sim = { path = "../hub-sim" }
+hub-ipc = { path = "../hub-ipc" }
+profile = { path = "../profile" }

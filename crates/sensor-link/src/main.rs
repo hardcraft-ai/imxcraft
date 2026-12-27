@@ -8,14 +8,13 @@
 //! COMMAND is the board's own: it writes 640 x 480 UYVY frames to its standard output until it is stopped.
 mod agent;
 mod att;
-mod handover;
 mod level;
 mod nearby;
-mod tags;
 use att::{Link, Refusal};
+use pairing::{for_hub, handover, near::Ear, tags};
 use hub_ipc::{DIR, FromSource, HANDOVER, Handover, PAIR, PREVIEW, PREVIEW_H, PREVIEW_W, PairPhase, PairRequest, PairState, Peer, SOURCE_PROTOCOL};
-use sensor_proto::{Label, Message, Session, Validity};
-use std::{io::Read, os::unix::{fs::PermissionsExt, net::UnixListener, process::CommandExt}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc}, time::{Duration, Instant}};
+use sensor_proto::{Label, Message, Session};
+use std::{io::{Read, Write}, os::unix::{fs::{OpenOptionsExt, PermissionsExt}, net::UnixListener, process::CommandExt}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc}, time::{Duration, Instant}};
 
 const W: usize = 640;
 const H: usize = 480;
@@ -89,19 +88,17 @@ impl Drop for Camera {
 }
 
 fn updating() -> bool { hub_ipc::update(hub_ipc::UPDATE).is_some_and(|u| u.phase.busy()) }
-fn random() -> [u8; 16] { let mut b = [0; 16]; std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom"); b }
-
-/// What came from the sensor, as hubd wants it.
-fn for_hub(seq: u32, age_ms: u16, m: &Message) -> FromSource {
-    let age_ms = age_ms as u64;
-    match m {
-        Message::Value { what, validity, milli } => FromSource::Metric {
-            name: format!("#{what}"),
-            value: matches!(validity, Validity::Valid | Validity::Questionable).then_some(*milli as f32 / 1_000.0),
-            validity: match validity { Validity::Valid => "valid", Validity::Questionable => "questionable", Validity::Invalid => "invalid", Validity::SensorOff => "sensor_off" }.into(), age_ms },
-        Message::Wave { what, period_us, samples } => FromSource::Wave { kind: format!("#{what}"), age_ms, period_us: *period_us, seq, samples: samples.to_vec() },
-    }
+/// For root only, for the labels' keys are in it.
+fn keep(path: &str, text: &str) -> std::io::Result<()> {
+    let (path, part) = (std::path::Path::new(path), format!("{path}.part"));
+    if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+    let _ = std::fs::remove_file(&part);
+    let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&part, path)
 }
+fn random() -> [u8; 16] { let mut b = [0; 16]; std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom"); b }
 
 enum Event { Paired, Refused, NotFound, GivenUp }
 /// One paired sensor, kept until dropped: a link that breaks is made again with the same label, for `search` at most.
@@ -237,11 +234,11 @@ fn main() {
     // `new`: the sensor whose label was just shown; the window tells how it goes
     let (mut clients, mut camera, mut sensors, mut new): (Vec<Peer>, Option<Camera>, Vec<Sensor>, Option<Label>) = (vec![], None, vec![], None);
     // `fresh`: whose label was read, and when it was paired
-    let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(TAGS.into(), std::fs::read_to_string(TAGS_KEY).ok().as_deref()), None::<(Label, Instant)>, false);
+    let (mut tags, mut fresh, mut by_tag) = (tags::Tags::load(std::fs::read_to_string(TAGS).ok().as_deref(), Box::new(|t| keep(TAGS, t)), random, std::fs::read_to_string(TAGS_KEY).ok().as_deref()), None::<(Label, Instant)>, false);
     let mut asked = None::<(String, Instant)>; // a tag, until the server has told what it stands for
     let (radio, heard, mut ear) = match args.iter().position(|a| a == "--nearby") {
-        Some(i) => { let (r, h) = nearby::listen().expect("Bluetooth"); (r, Some(h), nearby::Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
-        None => (nearby::off(), None, nearby::Ear::new(0)),
+        Some(i) => { let (r, h) = nearby::listen().expect("Bluetooth"); (r, Some(h), Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
+        None => (nearby::off(), None, Ear::new(0)),
     };
     // a sensor nearby: asked from the server as a tag that has the sensor's address for its number, which no tag has; then the person
     let (mut near, mut offer) = (None::<(String, Instant)>, None::<Label>);
@@ -376,8 +373,10 @@ mod tests {
         let at = |x: usize, y: usize| rgb[(y * PREVIEW_W + x) * 3..][..3].to_vec();
         assert_eq!([at(0, 0), at(9, 9), at(10, 0), at(0, 10), at(PREVIEW_W - 1, PREVIEW_H - 1)], [vec![250; 3], vec![250; 3], vec![60; 3], vec![60; 3], vec![60; 3]]);
     }
-    #[test] fn a_value_without_validity_is_no_value() {
-        let m = for_hub(1, 5, &Message::Value { what: sensor_proto::LIGHT, validity: Validity::SensorOff, milli: 0 });
-        assert_eq!(m, FromSource::Metric { name: "#5".into(), value: None, validity: "sensor_off".into(), age_ms: 5 });
+    #[test] fn ties_are_for_root_only_and_replace_the_old_ones() {
+        let d = std::env::temp_dir().join(format!("tags-{}", std::process::id())); let p = d.join("tags.json");
+        for x in ["one", "two"] { keep(p.to_str().unwrap(), x).unwrap(); assert_eq!(std::fs::read_to_string(&p).unwrap(), x); }
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

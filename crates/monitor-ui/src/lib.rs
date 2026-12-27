@@ -64,8 +64,8 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
     let t = if v.decimals > 0 && x.abs() < 9.95 { format!("{x:.1}") } else { format!("{x:.0}") };
     (if fi { t.replace('.', ",") } else { t }.replace('-', "–"), unit.clone())
 }
-/// Puts the pairing view on the screen; the camera's picture comes as a file.
-pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
+/// Puts the pairing view on the screen; `picture` gives the camera's newest, [`hub_ipc::PREVIEW_W`] x [`hub_ipc::PREVIEW_H`] RGB.
+pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl FnOnce() -> Option<Vec<u8>>) {
     ui.set_pairing(p.open);
     ui.set_pair_sensor(p.sensor.as_str().into());
     ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating" }.into());
@@ -73,7 +73,7 @@ pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32) {
     if p.frame == *shown { return; }
     *shown = p.frame;
     let (w, h) = (hub_ipc::PREVIEW_W, hub_ipc::PREVIEW_H);
-    if let Ok(b) = std::fs::read(hub_ipc::PREVIEW) && b.len() == w * h * 3 {
+    if let Some(b) = picture() && b.len() == w * h * 3 {
         ui.set_pair_picture(slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&b, w as u32, h as u32)));
         ui.set_pair_seen(true);
     }
@@ -163,7 +163,7 @@ mod tests {
     #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
         for (p, colour) in ALARM {
             let s = State { source: "live".into(), ..state(Some((p, "active")), AgentView::default()) };
-            let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, sensor: "6D08".into(), ..Default::default() }, &mut 0); screen.draw_ui(); screen };
+            let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, sensor: "6D08".into(), ..Default::default() }, &mut 0, || None); screen.draw_ui(); screen };
             let plain = draw(PairPhase::Closed);
             for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved, PairPhase::Near, PairPhase::Updating] {
                 let q = draw(phase);

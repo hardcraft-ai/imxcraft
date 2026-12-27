@@ -1,17 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Measurements from separate adapter programs over `source.sock` (HAL-01), one connection for each sensor.
-use hub_ipc::{FromHub, FromSource, Peer, SOURCE_PROTOCOL};
+//! Measurements from adapters (HAL-01), one connection for each sensor. On a board they are separate programs, on `source.sock`.
+#[cfg(unix)]
+use hub_ipc::{FromHub, Peer};
+use hub_ipc::{FromSource, SOURCE_PROTOCOL};
 use hub_core::*;
 use profile::Profile;
-use std::{collections::HashMap, os::unix::net::UnixListener, sync::Arc};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
+use std::{collections::HashMap, sync::Arc};
+
+/// An adapter, from the hub's side.
+pub trait Line {
+    fn receive(&mut self) -> Vec<FromSource>;
+    fn refuse(&mut self, why: String);
+    /// The adapter is there. False for good after `end`, or when it has gone.
+    fn open(&self) -> bool;
+    fn end(&mut self);
+}
+/// Gives each adapter that comes, once.
+pub type Door = Box<dyn FnMut() -> Option<Box<dyn Line>>>;
+#[cfg(unix)]
+impl Line for Peer {
+    fn receive(&mut self) -> Vec<FromSource> { Peer::receive(self) }
+    fn refuse(&mut self, why: String) { self.send(&FromHub::Refused { why }); }
+    fn open(&self) -> bool { self.open }
+    fn end(&mut self) { self.open = false; }
+}
+/// The listener must not block.
+#[cfg(unix)]
+pub fn door(l: UnixListener) -> Door { Box::new(move || loop { if let Ok(p) = Peer::new(l.accept().ok()?.0) { return Some(Box::new(p)); } }) }
 
 pub const MOST: usize = 4;
 /// An adapter that has gone is waited for this long; after that a new sensor takes its place.
 const WAIT_MS: Ms = 180_000;
 
-struct One { peer: Option<Peer>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, let_go: bool, down: Ms, last: HashMap<u8, (u32, Ms)>, heard: Option<(Ms, hub_ipc::Sensor)> }
+struct One { peer: Option<Box<dyn Line>>, id: Option<String>, greeted: bool, version: String, link: bool, given_up: bool, let_go: bool, down: Ms, last: HashMap<u8, (u32, Ms)>, heard: Option<(Ms, hub_ipc::Sensor)> }
 pub struct External {
-    profile: Arc<Profile>, listener: UnixListener, all: Vec<One>, link: bool,
+    profile: Arc<Profile>, door: Door, all: Vec<One>, link: bool,
     /// Which sensor a measurement or a trace is taken from: the first that gives it, until its link breaks.
     giver: HashMap<String, Option<String>>,
     /// Quantities that two sensors may measure at a time, at two places. Each sensor keeps its number until it is let go: the values of two places are never mixed.
@@ -22,7 +47,7 @@ pub struct External {
 }
 type Pair = [Option<Option<String>>; 2];
 impl External {
-    pub fn new(listener: UnixListener, profile: Arc<Profile>) -> Self { External { profile, listener, all: vec![], link: true, giver: HashMap::new(), pairs: HashMap::new(), emptied: false, held: vec![] } }
+    pub fn new(door: Door, profile: Arc<Profile>) -> Self { External { profile, door, all: vec![], link: true, giver: HashMap::new(), pairs: HashMap::new(), emptied: false, held: vec![] } }
     /// Gives these again at the next poll: what a new sensor said first, before the screen knew of the new source.
     pub fn hold(&mut self, i: Vec<Input>) { self.held = i; }
     /// True once, when the last sensor has been handed over.
@@ -54,8 +79,8 @@ impl Adapter for External {
     fn version(&self) -> String { self.all.iter().find(|o| o.greeted).map_or("no adapter".into(), |o| o.version.clone()) }
     fn poll(&mut self, now: Ms) -> Vec<Input> {
         let mut out = std::mem::take(&mut self.held);
-        while let Ok((s, _)) = self.listener.accept() {
-            if let Ok(p) = Peer::new(s) && self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, let_go: false, down: now, last: HashMap::new(), heard: None }); }
+        while let Some(p) = (self.door)() {
+            if self.all.len() < 2 * MOST { self.all.push(One { peer: Some(p), id: None, greeted: false, version: String::new(), link: true, given_up: false, let_go: false, down: now, last: HashMap::new(), heard: None }); }
         }
         let mut came = vec![];
         let silent: Vec<_> = self.all.iter().filter(|o| o.greeted && !o.link).map(|o| o.id.clone()).collect();
@@ -64,28 +89,28 @@ impl Adapter for External {
         for s in self.pairs.values_mut().flatten() { if s.as_ref().is_some_and(|s| !known.contains(s)) { *s = None; } }
         for (i, o) in self.all.iter_mut().enumerate() {
             let Some(p) = &mut o.peer else { continue };
-            for m in p.receive::<FromSource>() {
+            for m in p.receive() {
                 match m {
                     FromSource::Hello { protocol: SOURCE_PROTOCOL, name, version, sensor } => {
-                        if !o.greeted && !known.contains(&sensor) { if room == 0 { p.send(&FromHub::Refused { why: format!("{MOST} sensors already") }); p.open = false; break; } room -= 1; }
+                        if !o.greeted && !known.contains(&sensor) { if room == 0 { p.refuse(format!("{MOST} sensors already")); p.end(); break; } room -= 1; }
                         o.greeted = true; o.link = true; o.version = format!("{name} {version}"); o.id = sensor; came.push(i);
                     }
-                    FromSource::Hello { protocol, .. } => { p.send(&FromHub::Refused { why: format!("protocol {protocol}, this hub speaks {SOURCE_PROTOCOL}") }); p.open = false; }
-                    _ if !o.greeted => { p.send(&FromHub::Refused { why: "say hello first".into() }); p.open = false; }
+                    FromSource::Hello { protocol, .. } => { p.refuse(format!("protocol {protocol}, this hub speaks {SOURCE_PROTOCOL}")); p.end(); }
+                    _ if !o.greeted => { p.refuse("say hello first".into()); p.end(); }
                     FromSource::Link { up } => { if o.link && !up { o.down = now; } o.link = up; o.given_up &= !up; }
                     FromSource::GivenUp => { if o.link { o.down = now; } o.link = false; o.given_up = true; }
                     FromSource::LetGo => o.let_go = true,
                     FromSource::Sensor(s) => o.heard = Some((now, s)),
                     FromSource::Metric { name, value, validity, age_ms } => {
                         // which of two sensors of the same quantity it is, the hub decides
-                        let Some(mut param) = self.profile.told(&name).filter(|p| !self.profile.is_second(*p)) else { p.send(&FromHub::Refused { why: format!("unknown measurement {name}") }); continue };
+                        let Some(mut param) = self.profile.told(&name).filter(|p| !self.profile.is_second(*p)) else { p.refuse(format!("unknown measurement {name}")); continue };
                         if let Some(second) = self.profile.second(param) { match place(self.pairs.entry(param).or_default(), &o.id) { Some(0) => {} Some(_) => param = second, None => continue } }
                         else if !gives(&mut self.giver, &silent, &self.profile.quantity(param).name, &o.id) { continue; }
                         let validity = match (validity.as_str(), value) { ("sensor_off", _) => Validity::SensorOff, ("valid", Some(_)) => Validity::Valid, ("questionable", Some(_)) => Validity::Questionable, _ => Validity::Invalid };
                         out.push(Input::Metric(Metric { param, value: value.unwrap_or(f32::NAN), validity, at: now.saturating_sub(age_ms), source: Source::Live }));
                     }
                     FromSource::Wave { kind, age_ms, period_us, seq, samples } => {
-                        let Some(k) = self.profile.trace(&kind) else { p.send(&FromHub::Refused { why: format!("unknown trace {kind}") }); continue };
+                        let Some(k) = self.profile.trace(&kind) else { p.refuse(format!("unknown trace {kind}")); continue };
                         if !gives(&mut self.giver, &silent, &format!("~{}", k.0), &o.id) { continue; }
                         // consecutive packets are joined by sample count, which removes the jitter of their arrival
                         let arrived = now.saturating_sub(age_ms);
@@ -95,7 +120,7 @@ impl Adapter for External {
                     }
                 }
             }
-            if !p.open { o.peer = None; if o.link { o.down = now; } o.link = false; }
+            if !p.open() { o.peer = None; if o.link { o.down = now; } o.link = false; }
         }
         for id in self.all.iter().filter(|o| o.let_go).map(|o| o.id.clone()).collect::<Vec<_>>() {
             let profile = &self.profile;
@@ -128,7 +153,7 @@ mod tests {
         fn new(n: &str) -> Rig {
             let path = std::env::temp_dir().join(format!("imx-{n}-{}", std::process::id())); let _ = std::fs::remove_file(&path);
             let l = UnixListener::bind(&path).unwrap(); l.set_nonblocking(true).unwrap();
-            Rig { x: External::new(l, Arc::new(Profile::read(profile::GREENHOUSE).unwrap())), path, now: 1_000 }
+            Rig { x: External::new(door(l), Arc::new(Profile::read(profile::GREENHOUSE).unwrap())), path, now: 1_000 }
         }
         fn sensor(&mut self, id: &str) -> UnixStream { let mut s = UnixStream::connect(&self.path).unwrap(); writeln!(s, r#"{{"t":"hello","protocol":1,"name":"x","version":"1","sensor":"{id}"}}"#).unwrap(); s }
         fn poll(&mut self, ms: Ms) -> (Vec<f32>, Vec<bool>) {

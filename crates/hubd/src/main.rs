@@ -5,11 +5,11 @@
 //! `auto`: the simulator until a sensor adapter comes, then the adapter until the person at the device goes back.
 //! Owns values, limits, alarms and sound. Screens and agents only see its state.
 mod desk;
-mod external;
 mod sound;
 mod update;
 mod wifi;
-use hub_ipc::{Alert, Bucket, DIR, FromHub, Peer, State, ToHub, Value};
+use hub::{Feed, external::{External, door}, prio};
+use hub_ipc::{Bucket, DIR, FromHub, Peer, State, ToHub};
 use hub_core::*;
 use hub_sim::Sim;
 use profile::Profile;
@@ -30,34 +30,9 @@ fn listen(name: &str, mode: u32) -> UnixListener {
     l.set_nonblocking(true).unwrap();
     l
 }
-fn prio(p: Priority) -> String { match p { Priority::High => "high", Priority::Medium => "medium", Priority::Low => "low" }.into() }
 
 /// Older than this when it comes, a value is told to the views by itself: the state, once a second there, would miss it.
 const LATE_MS: u64 = 300;
-/// The simulator is known by type: only it has scenarios, so nothing can start one on live data (AI-04).
-enum Feed { Sim(Sim), External(external::External), Auto { sim: Sim, adapter: external::External, live: bool, profile: Arc<Profile> } }
-impl Feed {
-    fn a(&mut self) -> &mut dyn Adapter { match self { Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } => s, Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x } }
-    fn sim(&mut self) -> Option<&mut Sim> { if let Feed::Sim(s) | Feed::Auto { sim: s, live: false, .. } = self { Some(s) } else { None } }
-    fn sensors(&self, now: u64) -> Vec<hub_ipc::Sensor> { match self { Feed::External(x) | Feed::Auto { adapter: x, live: true, .. } => x.sensors(now), _ => vec![] } }
-    /// An adapter that comes takes over. True: the source has changed, and nothing of the old one may stay on the screen (MOD-04).
-    fn arrived(&mut self, now: u64) -> bool {
-        let Feed::Auto { adapter, live: live @ false, .. } = self else { return false };
-        let first = adapter.poll(now);
-        *live = adapter.ready();
-        if *live { adapter.hold(first); }
-        *live
-    }
-    fn simulator(&mut self) -> bool {
-        let Feed::Auto { sim, adapter, live: live @ true, profile } = self else { return false };
-        adapter.close(); *sim = Sim::new(profile.clone(), 1); *live = false;
-        true
-    }
-    fn start(&mut self, id: &str, now: u64) -> Result<(), String> {
-        if self.sim().ok_or("NotASimulator")?.start(id, now) { Ok(()) } else { Err("NoSuchScenario".into()) }
-    }
-}
-
 /// A file that nobody renews tells nothing: older than a minute is the same as none.
 fn battery(path: &str) -> Option<hub_ipc::Battery> {
     let fresh = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()? < Duration::from_secs(60);
@@ -102,36 +77,6 @@ fn rules(e: &Engine, f: &Profile) -> Vec<hub_ipc::Rule> {
     }).collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn state(e: &Engine, f: &Profile, sim: &mut Feed, desk: &desk::Desk, battery: &Option<hub_ipc::Battery>, wifi: &wifi::Watch, now: u64, epoch: u64) -> State {
-    let measured = |p| e.shown(p, now) != Shown::NotMeasured;
-    let places = f.places(measured);
-    let values = f.all().map(|p| {
-        let q = f.quantity(p);
-        let (status, value, age_ms) = match e.shown(p, now) {
-            Shown::NotMeasured => ("not_measured", None, None),
-            Shown::Value(v) => ("valid", Some(v), None),
-            Shown::Questionable(v) => ("questionable", Some(v), None),
-            Shown::Stale { value, age_ms } => ("stale", Some(value), Some(age_ms)),
-            Shown::Missing(Reason::SensorOff) => ("sensor_off", None, None),
-            Shown::Missing(Reason::Invalid) => ("invalid", None, None),
-            Shown::Missing(Reason::TooOld) => ("too_old", None, None),
-        };
-        let limit = |of: fn(Condition) -> Option<(Param, f32)>| e.rules().find_map(|r| of(r.condition).filter(|(q, _)| *q == p).map(|(_, l)| l));
-        Value { name: q.name.clone(), unit: q.ucum.clone(), mdc: q.mdc, label: q.label.clone(), show: q.unit.clone(), thousands: q.thousands.clone(), decimals: q.decimals, tint: profile::colour(&q.tint).unwrap_or(0xffffff),
-            place: places.iter().position(|x| *x == Some(p)).map_or("", |i| ["main", "left", "right", "fourth"][i]).into(), number: f.number(p, measured), status: status.into(), value, age_ms,
-            low: limit(|c| if let Condition::Below(p, l) = c { Some((p, l)) } else { None }), high: limit(|c| if let Condition::Above(p, l) = c { Some((p, l)) } else { None }) }
-    }).collect();
-    let alerts = e.alerts().into_iter().map(|a| {
-        let (phase, since_ms) = match a.phase { Phase::Active { since } => ("active", since), Phase::Acknowledged { since } => ("acknowledged", since), Phase::Latched { since, .. } => ("latched", since), _ => ("", 0) };
-        Alert { id: a.rule.id, text: f.alarm(a.rule.id, measured), priority: prio(a.rule.priority), technical: a.rule.condition.kind() == Kind::Technical, phase: phase.into(), since_ms }
-    }).collect();
-    let scenario = sim.sim().map(|s| (s.scenario().id.clone(), s.scenario().name.clone()));
-    State { now_ms: now, mono_ms: now + epoch, source: match sim.a().source() { Source::Sim => "sim", Source::Replay => "replay", Source::Live => "live" }.into(), source_version: sim.a().version(), hub_version: env!("CARGO_PKG_VERSION").into(),
-        scenario: scenario.as_ref().map(|s| s.0.clone()), scenario_name: scenario.map(|s| s.1), banner: f.banner.clone(), sweep: f.sweep.clone(), traces: f.traces.iter().map(|t| hub_ipc::TraceName { kind: t.kind.clone(), label: t.label.clone() }).collect(), link: e.link_up(), values, alerts, sound: e.sound().map(prio), lamp: e.lamp().map(|l| prio(l.priority)), lamp_flashing: e.lamp().is_some_and(|l| l.flashing),
-        audio_pause_left_s: e.audio_paused_until().map(|t| t.saturating_sub(now).div_ceil(1_000) as u32), agent: desk.view.clone(), battery: battery.clone(), wifi: wifi.now(), sensors: sim.sensors(now), notice: notice(hub_ipc::NOTICE), ..Default::default() }
-}
-
 /// What somebody who changes a limit wants to know: which alarms come, and when.
 fn check(f: &Arc<Profile>) {
     println!("{} quantities, {} rules", f.quantities.len(), f.rules.len());
@@ -157,7 +102,7 @@ fn main() {
     let mut log = std::fs::File::options().create(true).append(true).open(opt("--log").unwrap_or("/var/log/imxcraft-alarms.log".into())).ok();
     let mut speaker = sound::Speaker::new(opt("--volume").and_then(|v| v.parse().ok()).unwrap_or(0.25));
     let epoch = mono();
-    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(external::External::new(listen("source.sock", 0o660), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: external::External::new(listen("source.sock", 0o660), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
+    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(External::new(door(listen("source.sock", 0o660)), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: External::new(door(listen("source.sock", 0o660)), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
     let mut engine = Engine::new(f.rules(), Ageing::default());
     let (mut desk, mut fresh) = (desk::Desk::new(), update::Desk::default());
     let mut history = History { rows: VecDeque::new() };
@@ -272,7 +217,7 @@ fn main() {
         if faults != told { told = faults; changed = true; }
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(State { update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..state(&engine, &f, &mut feed, &desk, &charge, &radio, now, epoch) });
+            let m = FromHub::State(hub::state(&engine, &f, &mut feed, now, epoch, State { hub_version: env!("CARGO_PKG_VERSION").into(), agent: desk.view.clone(), battery: charge.clone(), wifi: radio.now(), notice: notice(hub_ipc::NOTICE), update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..Default::default() }));
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }

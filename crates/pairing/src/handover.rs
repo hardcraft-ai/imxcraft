@@ -10,7 +10,7 @@
 //! overheard is of no use a second time: the holder's number is new for every ask and good for one answer.
 use hub_ipc::Handover;
 use sensor_proto::Label;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 const ASKING: Duration = Duration::from_secs(15);
 const OFFER: Duration = Duration::from_secs(5);

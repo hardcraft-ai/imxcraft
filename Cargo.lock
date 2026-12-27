@@ -1618,6 +1618,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "hub"
+version = "0.1.0"
+dependencies = [
+ "hub-core",
+ "hub-ipc",
+ "hub-sim",
+ "profile",
+ "serde_json",
+]
+
+[[package]]
 name = "hub-core"
 version = "0.1.0"
 
@@ -1639,6 +1650,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-phone"
+version = "0.1.0"
+dependencies = [
+ "hub",
+ "hub-core",
+ "hub-ipc",
+ "hub-sim",
+ "monitor-ui",
+ "pairing",
+ "panel",
+ "profile",
+ "rqrr",
+ "sensor-proto",
+ "serde",
+ "serde_json",
+ "slint",
+ "wasm-bindgen",
+ "web-time",
+]
+
+[[package]]
 name = "hub-sim"
 version = "0.1.0"
 dependencies = [
@@ -1650,6 +1682,7 @@ dependencies = [
 name = "hubd"
 version = "0.1.0"
 dependencies = [
+ "hub",
  "hub-core",
  "hub-ipc",
  "hub-sim",
@@ -3190,6 +3223,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pairing"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac",
+ "hub-ipc",
+ "sensor-proto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "web-time",
+]
+
+[[package]]
 name = "panel"
 version = "0.1.0"
 dependencies = [
@@ -3983,15 +4030,11 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "sensor-link"
 version = "0.1.0"
 dependencies = [
- "chacha20poly1305",
- "hmac",
  "hub-ipc",
  "libc",
+ "pairing",
  "rqrr",
  "sensor-proto",
- "serde",
- "serde_json",
- "sha2",
  "zbus",
 ]
 

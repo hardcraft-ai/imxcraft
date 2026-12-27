@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 serde_json = "1"
+hub = { path = "../hub" }
 hub-core = { path = "../hub-core" }
 hub-sim = { path = "../hub-sim" }
 profile = { path = "../profile" }

@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// The page around hub-phone. The program that shows the page sets `window.start = { fi, kept, near }` first, gives messages
+// (hub-phone's `In`) with `window.tell(text)`, and gets a JSON array of `Out` through `window.order(text)`.
+const start = { fi: true, kept: '', near: -38, ...window.start }, $ = id => document.getElementById(id);
+const host = m => (window.order ?? console.log)(JSON.stringify(m));
+async function unpack(text) {
+  const b = Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+function wav(samples) {
+  const b = new Uint8Array(44 + samples.length * 2), v = new DataView(b.buffer), word = (o, s) => { for (let i = 0; i < 4; i++) b[o + i] = s.charCodeAt(i); };
+  word(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); word(8, 'WAVE'); word(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); word(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  samples.forEach((s, i) => v.setInt16(44 + i * 2, s * 32767, true));
+  let t = ''; for (let i = 0; i < b.length; i += 8192) t += String.fromCharCode(...b.subarray(i, i + 8192));
+  return btoa(t);
+}
+let phone, fixed, eye = 0; // which camera request is the latest
+const small = document.createElement('canvas');
+async function camera(on) {
+  const mine = ++eye, v = $('eye');
+  v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null;
+  if (!on) return;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } } });
+    if (mine !== eye) return s.getTracks().forEach(t => t.stop());
+    v.srcObject = s; await v.play();
+  } catch (e) { if (mine === eye) { console.log('camera', String(e)); phone.tell('{"t":"camera_failed"}'); } return; }
+  const w = small.width = fixed.look_width, h = small.height = fixed.look_height, c = small.getContext('2d', { willReadFrequently: true });
+  const see = () => {
+    if (mine !== eye) return;
+    const W = v.videoWidth, H = v.videoHeight;
+    if (W && H) { const k = Math.min(W / w, H / h); c.drawImage(v, (W - w * k) / 2, (H - h * k) / 2, w * k, h * k, 0, 0, w, h); phone.look(c.getImageData(0, 0, w, h).data); }
+    setTimeout(see, 66);
+  };
+  see();
+}
+const sounds = {};
+function obey() {
+  const all = phone.orders(); if (all === '[]') return;
+  const pass = [];
+  for (const o of JSON.parse(all)) {
+    if (o.t === 'camera') camera(o.on);
+    else pass.push(o.t === 'sound' ? { ...o, wav: sounds[o.priority] ??= wav(fixed.sound(o.priority)) } : o);
+  }
+  if (pass.length) host(pass);
+}
+const { init, Phone } = (() => { /*GLUE*/ })();
+try {
+  const m = await init({ module_or_path: await unpack(/*WASM*/'') }), ctx = $('screen').getContext('2d', { alpha: false });
+  fixed = { look_width: Phone.look_width(), look_height: Phone.look_height(), sound: p => Phone.sound(p, 0.9) };
+  phone = new Phone(start.fi, start.kept, start.near);
+  window.tell = t => phone.tell(t);
+  const at = e => { const r = $('screen').getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 480, (e.clientY - r.top) / r.height * 800]; };
+  let finger = null;
+  $('screen').addEventListener('pointerdown', e => { if (finger === null) { finger = e.pointerId; phone.touch(0, ...at(e)); } });
+  $('screen').addEventListener('pointermove', e => { if (e.pointerId === finger) phone.touch(1, ...at(e)); });
+  for (const n of ['pointerup', 'pointercancel']) window.addEventListener(n, e => { if (e.pointerId === finger) { finger = null; phone.touch(2, ...(n === 'pointerup' ? at(e) : [-10, -10])); } });
+  setInterval(() => { phone.tick(performance.now()); obey(); }, 30);
+  const draw = () => {
+    const d = new Date(); phone.frame(d.getHours(), d.getMinutes());
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(m.memory.buffer, phone.pixels(), 480 * 800 * 4), 480, 800), 0, 0);
+    requestAnimationFrame(draw);
+  };
+  phone.tick(performance.now()); draw(); host([{ t: 'ready' }]);
+} catch (e) { $('word').textContent = (start.fi ? 'Hubi ei käynnisty: ' : 'The hub does not start: ') + e; host([{ t: 'failed', why: String(e) }]); }
