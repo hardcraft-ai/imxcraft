@@ -16,6 +16,10 @@ What a web page cannot do, the app around it does. They talk in JSON, a list of 
 | `line` | sends the line to the server | what the server answers |
 
 The camera is the page's own (`getUserMedia`), so the page has to come from `https://` or an app's own secure origin.
+Where the camera has a lamp that a page may light, the camera's picture has the button for it, as on a board.
+
+The alarm lamp is a strip of light along the top edge of the page, red, yellow or cyan as on a board that has one, and it flashes
+in the screen's own time (`Phone::lamp`). It takes the place of the telephone's status bar where the page reaches under it.
 
 ## Out of sight
 

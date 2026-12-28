@@ -279,3 +279,29 @@ fn told(orders: &[Out]) -> Vec<(hub_ipc::FirmwarePhase, String, u8)> {
     assert_eq!(flashed, [b"new", b"old"]);
     assert_eq!(told(&all).last().unwrap(), &(F::Back, "1.0".into(), 0));
 }
+
+#[test] fn the_cameras_lamp_has_a_button_and_goes_out_with_the_camera() {
+    use hub_ipc::PairRequest as P;
+    let mut r = Rig::new("", true);
+    r.p.sensors.ask(P::Open); r.run(1);
+    assert_eq!(r.p.sensors.state.torch, None, "not before the telephone has told");
+    r.p.sensors.ask(P::Torch { on: true }); r.run(1); assert!(!r.orders.contains(&Out::Torch { on: true }));
+    r.tell(In::Torch { there: true }); assert_eq!(r.p.sensors.state.torch, Some(false));
+    for on in [true, true, false, true] { r.p.sensors.ask(P::Torch { on }); }
+    r.run(1);
+    assert_eq!(r.orders.iter().filter_map(|o| if let Out::Torch { on } = o { Some(*on) } else { None }).collect::<Vec<_>>(), [true, false, true]);
+    assert_eq!(r.p.sensors.state.torch, Some(true));
+    r.p.sensors.ask(P::Close); r.run(1);
+    assert_eq!((r.orders.last(), r.p.sensors.state.torch), (Some(&Out::Camera { on: false }), None));
+    // a camera without a lamp: no button
+    r.p.sensors.ask(P::Open); r.run(1); r.tell(In::Torch { there: false }); assert_eq!(r.p.sensors.state.torch, None);
+}
+#[test] fn the_lamp_for_the_page_keeps_the_screens_time() {
+    let mut p = Phone::new(true, "", -35); p.tick(0.0);
+    assert_eq!(p.lamp(), "");
+    p.last.lamp = Some("high".into()); p.last.lamp_flashing = true;
+    assert_eq!([0, 249, 250, 499, 500].map(|t| { p.prev = t; p.lamp() }), ["high", "high", "high dark", "high dark", "high"]);
+    p.last.lamp = Some("medium".into()); assert_eq!([999, 1_000].map(|t| { p.prev = t; p.lamp() }), ["medium", "medium dark"]);
+    p.last.lamp_flashing = false; assert_eq!(p.lamp(), "medium");
+    p.last.lamp = Some("low".into()); p.last.lamp_flashing = true; assert_eq!(p.lamp(), "low");
+}

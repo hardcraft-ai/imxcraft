@@ -13,6 +13,10 @@ const WAITING: usize = 48 * 1024;
 const VIEW: &str = "/run/imxcraft/view.sock";
 /// There while sensor-link runs.
 const HANDOVER: &str = "/run/imxcraft/handover.sock";
+/// There while the server is heard, and written again every few seconds: one older than ten seconds tells nothing. For a lamp or a
+/// mark of the board's own.
+const SERVER: &str = "/run/imxcraft/server.json";
+fn tell_up() { let part = format!("{SERVER}.part"); let _ = std::fs::write(&part, "{\"up\":true}\n").and_then(|_| std::fs::rename(&part, SERVER)); }
 const LONGEST: usize = 512;
 /// With no page open at the server (the last byte of its ping says so) the lines go in one burst this often, and the radio
 /// sleeps in between: a line every 16 ms kept a Wi-Fi chip awake for good, a tenth of a watt on a board that runs on a battery.
@@ -48,6 +52,7 @@ fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std
     let (mut heard, mut left_out, mut waiting) = (Instant::now(), 0u32, false);
     // somebody watches until the server says otherwise: an older server never says
     let (mut watched, mut sent, mut kept) = (true, Instant::now(), Vec::<String>::new());
+    let mut told = None::<Instant>;
     loop {
         if aside.is_none() && tried.elapsed() > Duration::from_secs(2) { (aside, tried) = (Lines::open(HANDOVER).ok(), Instant::now()); }
         let [from_hub, _, from_aside] = ready([(hub, libc::POLLIN), (net, libc::POLLIN | if waiting { libc::POLLOUT } else { 0 }), (aside.as_ref().map_or(-1, |a| a.from.as_raw_fd()), libc::POLLIN)], if kept.is_empty() { 1_000 } else { QUIET.saturating_sub(sent.elapsed()).as_millis() as i32 });
@@ -67,6 +72,7 @@ fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std
             if let Message::Ping(p) = &m && let (1 | 9, Some(w)) = (p.len(), p.last()) { watched = *w != 0; }
             if let (Message::Text(t), Some(a)) = (&m, &mut aside) && t.len() <= LONGEST && !t.contains('\n') && a.from.write_all(format!("{t}\n").as_bytes()).is_err() { aside = None; }
         } Err(e) => { again(e)?; break } } }
+        if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) && heard.elapsed() < Duration::from_secs(3) { tell_up(); told = Some(Instant::now()); }
         if left_out > 0 && !waiting { eprintln!("slow network: {} messages left out", std::mem::take(&mut left_out)); }
         if heard.elapsed() > Duration::from_secs(8) { return Err("the server is silent".into()); }
     }
@@ -92,6 +98,7 @@ fn main() {
             eprintln!("connected, {}", agreed(ws.get_ref()));
             pass(&mut ws)
         })();
+        let _ = std::fs::remove_file(SERVER);
         // the same trouble is told once
         if let Err(e) = r { let e = e.to_string(); if e != said { eprintln!("{e}"); said = e; } }
         std::thread::sleep(Duration::from_secs(2));

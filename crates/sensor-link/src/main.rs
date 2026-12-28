@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! sensor-link --camera COMMAND
+//! sensor-link --camera COMMAND [--torch COMMAND]
 //! A person asks for a new sensor on the screen or with the board's button; the camera is on until the QR code of a
 //! sensor's label is read, or a minute has passed. The sensor is then paired and its measurements go to hubd.
 //! The label's key is only in this program's memory: after a restart the label is shown again. The exception is a label that an NFC
 //! tag stands for (`tags.rs`): that one is on the disk, and showing the tag pairs its sensor without the camera.
 //!
 //! COMMAND is the board's own: it writes 640 x 480 UYVY frames to its standard output until it is stopped.
+//! The one of `--torch` lights the board's lamp beside the camera: it is run with `on` or `off` after it, and the screen then has
+//! a button for it while the camera looks. The lamp goes out with the camera.
 mod att;
 mod beacon;
 mod level;
@@ -90,6 +92,22 @@ impl Camera {
 }
 impl Drop for Camera {
     fn drop(&mut self) { unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM) }; let _ = self.child.wait(); }
+}
+
+/// The board's lamp beside the camera: a command that is given `on` or `off`. The commands run aside, one at a time and in
+/// order, so that one that hangs holds up nothing here.
+struct Torch { orders: mpsc::Sender<bool>, on: bool }
+impl Torch {
+    fn new(command: String) -> Torch {
+        let (orders, todo) = mpsc::channel::<bool>();
+        std::thread::spawn(move || for on in todo {
+            let word = if on { "on" } else { "off" };
+            match Command::new("/bin/sh").args(["-c", &format!("{command} {word}")]).status() { Ok(s) if s.success() => {} r => eprintln!("torch {word}: {r:?}") }
+        });
+        let _ = orders.send(false); // a start that ended badly may have left it burning
+        Torch { orders, on: false }
+    }
+    fn set(&mut self, on: bool) { if on != self.on { self.on = on; let _ = self.orders.send(on); } }
 }
 
 /// A signed program from the server. Its names are plain: `Programs` asks for no others.
@@ -292,6 +310,7 @@ fn main() {
         return;
     }
     let command = args.iter().position(|a| a == "--camera").and_then(|i| args.get(i + 1).cloned()).expect("--camera COMMAND");
+    let mut torch = args.iter().position(|a| a == "--torch").and_then(|i| args.get(i + 1)).filter(|c| !c.trim().is_empty()).map(|c| Torch::new(c.clone()));
     let search = Duration::from_secs(args.iter().position(|a| a == "--search").map_or(180, |i| args.get(i + 1).and_then(|v| v.parse().ok()).expect("--search SECONDS")));
     let path = format!("{DIR}/{PAIR}");
     std::fs::create_dir_all(DIR).expect(DIR);
@@ -344,6 +363,7 @@ fn main() {
                 }
                 continue;
             }
+            if let PairRequest::Torch { on } = r { if let Some(t) = &mut torch { t.set(on && camera.is_some()); } continue; }
             if giver.is_some() { continue; } // it is soon over
             if let PairRequest::Give { to } = &r {
                 let hub = air.view(&[], Instant::now()).into_iter().find(|a| !a.sensor && a.id == *to && a.heard_s < 20);
@@ -549,6 +569,8 @@ fn main() {
         if !state.open && camera.is_none() && state.phase != PairPhase::Connecting { state.phase = PairPhase::Closed; }
         if state.phase != PairPhase::Near { offer = None; }
         state.frame = count.load(Relaxed);
+        // the lamp never outlasts the camera
+        if let Some(t) = &mut torch { if camera.is_none() { t.set(false); } state.torch = Some(t.on); }
         // a few at a time: measurements go first
         for m in logged.1.try_iter().take(8) { links.iter_mut().for_each(|p| p.send(&m)); }
         if let Some(n) = afar.news(state.open, state.phase) { links.iter_mut().for_each(|p| p.send(&n)); }
@@ -568,6 +590,15 @@ mod tests {
         preview(&yuv, &mut rgb);
         let at = |x: usize, y: usize| rgb[(y * PREVIEW_W + x) * 3..][..3].to_vec();
         assert_eq!([at(0, 0), at(9, 9), at(10, 0), at(0, 10), at(PREVIEW_W - 1, PREVIEW_H - 1)], [vec![250; 3], vec![250; 3], vec![60; 3], vec![60; 3], vec![60; 3]]);
+    }
+    #[test] fn the_lamp_is_told_each_change_once_and_in_order() {
+        let f = std::env::temp_dir().join(format!("torch-{}", std::process::id()));
+        let mut t = Torch::new(format!("echo >> {}", f.display()));
+        for on in [true, true, false, false, true] { t.set(on); }
+        let want = "off\non\noff\non\n";
+        for _ in 0..200 { if std::fs::read_to_string(&f).is_ok_and(|s| s.len() >= want.len()) { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), want);
+        std::fs::remove_file(f).unwrap();
     }
     #[test] fn ties_are_for_root_only_and_replace_the_old_ones() {
         let d = std::env::temp_dir().join(format!("tags-{}", std::process::id())); let p = d.join("tags.json");

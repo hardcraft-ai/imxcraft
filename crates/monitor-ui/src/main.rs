@@ -55,6 +55,7 @@ fn main() {
     let pairs = Rc::new(RefCell::new(Vec::<PairRequest>::new()));
     let a = pairs.clone(); ui.on_pair(move |on| a.borrow_mut().push(if on { PairRequest::Open } else { PairRequest::Close }));
     let a = pairs.clone(); ui.on_pair_near(move || a.borrow_mut().push(PairRequest::Accept));
+    let a = pairs.clone(); ui.on_torch(move |on| a.borrow_mut().push(PairRequest::Torch { on }));
     let a = pairs.clone(); ui.on_give(move |to| a.borrow_mut().push(PairRequest::Give { to: to.into() }));
     let (a, h) = (pairs.clone(), asked.clone()); ui.on_unpair(move || { a.borrow_mut().extend([PairRequest::Forget, PairRequest::Close]); h.borrow_mut().push(ToHub::UseSimulator); });
     let (mut door, mut pair, mut picture): (Option<Peer>, PairState, u32) = (None, PairState::default(), 0);

@@ -65,6 +65,8 @@ export component Monitor inherits Window {
     // all sensors to another hub: how many there are to give, and the one that was touched
     in property <int> give-count; in-out property <string> give-to; in-out property <string> give-name; in-out property <string> beside; callback give(string);
     in property <bool> pairing; in property <string> pair-phase; in property <string> pair-sensor; callback pair-near(); in property <string> pair-hub; in property <int> pair-done; in property <int> pair-all; in property <image> pair-picture; in property <bool> pair-seen;
+    // the lamp beside the camera, on a board that has one
+    in property <bool> pair-torch-there; in property <bool> pair-torch-on; callback torch(bool);
     in property <string> update-phase; in property <string> update-version; in property <string> update-notes; in property <string> update-blocked; in property <int> update-percent; callback update(bool);
     callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
@@ -235,6 +237,10 @@ export component Monitor inherits Window {
         if root.source == "live" && root.pair-phase != "near" && root.pair-hub == "": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
             Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Irrota anturi" : "Let sensor go"; font-size: 26px; font-weight: 700; color: Ink.text; }
             off := TouchArea { clicked => { root.unpair(); } } }
+        // the lamp, while the camera looks: filled and ticked when it burns
+        if root.pair-torch-there && (root.pair-phase == "looking" || root.pair-phase == "other_code"): Rectangle { x: 310px; y: 233px; width: 150px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: root.pair-torch-on ? Ink.text : lamp.pressed ? #6b5d4d : #33291f;
+            Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: (root.pair-torch-on ? "✓ " : "") + (Tr.fi ? "Valo" : "Light"); font-size: 26px; font-weight: 700; color: root.pair-torch-on ? Ink.paper : Ink.text; }
+            lamp := TouchArea { clicked => { root.torch(!root.pair-torch-on); } } }
     }
 
     Button { x: 10px; y: 651px; width: 205px; height: 145px; on: root.alarm && root.phase != "acknowledged" && root.hub-ok;

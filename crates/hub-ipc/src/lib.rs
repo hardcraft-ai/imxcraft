@@ -340,7 +340,8 @@ pub enum PairRequest { Open, Close, /// Yes, the sensor that is held against the
     Forget, /// An NFC tag was seen: its number in hexadecimal.
     Tag { uid: String }, /// All sensors go to another hub that is heard: its `id` in [`Around`].
     Give { to: String }, /// Another hub is held against this one, as their NFC or the strength of its advertisement tells.
-    Beside }
+    Beside, /// The lamp beside the camera. It burns only while the camera is on.
+    Torch { on: bool } }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
@@ -362,7 +363,9 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String,
     /// The other hub, where a sensor goes or comes from, as people call it; empty when there is none or it did not tell.
-    #[serde(default)] pub hub: String, #[serde(default)] pub done: u8, #[serde(default)] pub all: u8 }
+    #[serde(default)] pub hub: String, #[serde(default)] pub done: u8, #[serde(default)] pub all: u8,
+    /// The lamp beside the camera, and whether it burns; none where there is no lamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub torch: Option<bool> }
 /// Camera picture for the screen, 24-bit RGB; there only while the camera is on.
 pub const PREVIEW: &str = "/run/imxcraft/preview.rgb";
 pub const PREVIEW_W: usize = 472;

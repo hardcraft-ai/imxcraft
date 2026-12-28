@@ -14,6 +14,8 @@ A board's screen live in a browser, and what it measured in PostgreSQL. A techno
 - **Alarms stay at the board.** Browsers cannot acknowledge, silence or set a limit; the server has no such message.
 - **The alarm lamp is on the page.** A bar above the picture shows what the board's state says of its lamp: red, yellow or cyan, flashing
   at the pace of the screen, and the same in words. A board that has a lamp can follow the same two fields of the state.
+- **A board can show that the server hears it.** While it does, `hub-link` keeps the file `/run/imxcraft/server.json` and writes it again
+  every three seconds; a file that is missing or older than ten seconds means no server. For a light or a mark of the board's own.
 - **Boards call out.** A board needs no open port. It has a token of its own; the server knows only its SHA-256.
 - **Sign-in is the web server's.** hub-server serves the page only to `FRONT`, which must set `X-Authentik-Username` for whoever has signed in
   and clear what the browser sent. `/ingest` goes past the sign-in: the token is checked here.

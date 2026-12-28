@@ -11,7 +11,7 @@ use hub::{Feed, external::{Door, External}, tone::{Play, Rhythm, samples}};
 use hub_core::*;
 use hub_ipc::{FromHub, State, Text, ToHub};
 use hub_sim::Sim;
-use monitor_ui::{Monitor, Tr, Trace, covers, show, show_pairing};
+use monitor_ui::{Monitor, Tr, Trace, covers, lit, show, show_pairing};
 use panel::{Screen, Touch};
 use profile::Profile;
 use sensors::Sensors;
@@ -47,6 +47,8 @@ pub enum In {
     /// The program of [`Out::Flash`] is in the board and starts, or not.
     Flashed { port: String, ok: bool },
     CameraFailed,
+    /// The camera that was just turned on has a lamp, or not.
+    Torch { there: bool },
     /// `board`: what else the telephone measures of itself, for the record (`hub_ipc::BOARD`).
     Battery { percent: u8, charging: bool, #[serde(default)] minutes_full: Option<u32>, #[serde(default)] board: hub_ipc::Board },
     Net { up: bool },
@@ -59,6 +61,8 @@ pub enum In {
 pub enum Out {
     /// Pictures of it to [`Phone::look`] while on.
     Camera { on: bool },
+    /// The camera's lamp; it goes out with the camera.
+    Torch { on: bool },
     Connect { handle: String }, Disconnect { handle: String },
     /// To the proof characteristic, with an answer.
     Write { handle: String, hex: String },
@@ -145,6 +149,7 @@ impl Phone {
         let a = ask(&asked); ui.on_pair(move |on| a(Ask::Pair(if on { P::Open } else { P::Close })));
         let a = ask(&asked); ui.on_give(move |to| a(Ask::Pair(P::Give { to: to.into() })));
         let a = ask(&asked); ui.on_pair_near(move || a(Ask::Pair(P::Accept)));
+        let a = ask(&asked); ui.on_torch(move |on| a(Ask::Pair(P::Torch { on })));
         let a = ask(&asked); ui.on_unpair(move || { a(Ask::Pair(P::Forget)); a(Ask::Pair(P::Close)); a(Ask::Hub(ToHub::UseSimulator)); });
         let out = if new { vec![Out::Keep { text: serde_json::to_string(&kept).expect("plain data") }] } else { vec![] };
         Phone { engine: Engine::new(f.rules(), Ageing::default()), f, feed, sensors, rhythm: Rhythm::default(), ui, screen, trace: Trace::default(), last: State::default(), picture: None, shown: 0, fi, rgba: vec![255; 480 * 800 * 4],
@@ -255,6 +260,12 @@ impl Phone {
     pub fn orders(&mut self) -> String { if self.out.is_empty() { "[]".into() } else { serde_json::to_string(&std::mem::take(&mut self.out)).expect("plain data") } }
     /// What is alarming and not acknowledged, for the telephone's own notice while the screen is out of sight; empty: nothing.
     pub fn alarm(&self) -> String { self.last.alerts.iter().filter(|a| a.phase != "acknowledged").map(|a| a.text.get(self.fi)).collect::<Vec<_>>().join(", ") }
+    /// The hub's alarm lamp, for a strip of light at the edge of the page: empty, or `low`, `medium` or `high`, with ` dark` after it in the
+    /// dark half of its flashing, which keeps the screen's time.
+    pub fn lamp(&self) -> String {
+        let Some(l) = &self.last.lamp else { return String::new() };
+        if self.last.lamp_flashing && !lit(l, self.prev) { format!("{l} dark") } else { l.clone() }
+    }
     /// 48 000 samples a second, -1..1.
     pub fn sound(priority: &str, volume: f32) -> Vec<f32> { samples(match priority { "high" => Priority::High, "medium" => Priority::Medium, _ => Priority::Low }, volume) }
 }

@@ -64,6 +64,8 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
     let t = if v.decimals > 0 && x.abs() < 9.95 { format!("{x:.1}") } else { format!("{x:.0}") };
     (if fi { t.replace('.', ",") } else { t }.replace('-', "–"), unit.clone())
 }
+/// The lit half of what flashes: 2 Hz for high, 0.5 Hz for medium, steady for low (ALM-24). The same for whatever shows an alarm beside the screen.
+pub fn lit(priority: &str, mono: u64) -> bool { match priority { "high" => mono % 500 < 250, "medium" => mono % 2_000 < 1_000, _ => true } }
 /// Puts the pairing view on the screen; `picture` gives the camera's newest, [`hub_ipc::PREVIEW_W`] x [`hub_ipc::PREVIEW_H`] RGB.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl FnOnce() -> Option<Vec<u8>>) {
     // a question of its own, in the window of those around
@@ -74,6 +76,7 @@ pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl 
     ui.set_pair_sensor(p.sensor.as_str().into());
     ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating", PairPhase::Giving => "giving", PairPhase::Given => "given", PairPhase::GivenPart => "given_part", PairPhase::Beside => "" }.into());
     ui.set_pair_hub(p.hub.as_str().into()); ui.set_pair_done(p.done as i32); ui.set_pair_all(p.all as i32);
+    ui.set_pair_torch_there(p.torch.is_some()); ui.set_pair_torch_on(p.torch == Some(true));
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -190,8 +193,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
     match same.get((mono / 2_000) as usize % same.len().max(1)) {
         Some(a) => {
             ui.set_priority(a.priority.as_str().into()); ui.set_phase(a.phase.as_str().into()); ui.set_alarm_id(a.id as i32); ui.set_alarm_text(a.text.get(fi).into()); ui.set_more(last.alerts.len() as i32 - 1);
-            // 2 Hz for high, 0.5 Hz for medium, steady for low (ALM-24)
-            ui.set_blink_on(match a.priority.as_str() { "high" => mono % 500 < 250, "medium" => mono % 2_000 < 1_000, _ => true });
+            ui.set_blink_on(lit(&a.priority, mono));
         }
         None => { ui.set_alarm_id(0); ui.set_phase("".into()); }
     }
@@ -222,6 +224,30 @@ mod tests {
     #[test] fn numbers_fit_the_tile() {
         let v = Value { thousands: Some("klx".into()), show: "lx".into(), decimals: 1, ..Default::default() };
         assert_eq!([0.0, 9.96, 364.2, 999.6, 12_345.0, -3.24].map(|x| number(x, &v, true)), [("0,0", "lx"), ("10", "lx"), ("364", "lx"), ("1,0", "klx"), ("12", "klx"), ("–3,2", "lx")].map(|(a, b)| (a.to_string(), b.to_string())));
+    }
+    #[test] fn the_lamp_has_a_button_where_there_is_one_while_the_camera_looks() {
+        let s = State { source: "live".into(), ..state(None, AgentView::default()) };
+        let (mut screen, ui, asked) = (Screen::memory(480, 800), Monitor::new().unwrap(), std::rc::Rc::new(std::cell::RefCell::new(vec![])));
+        let a = asked.clone(); ui.on_torch(move |on| a.borrow_mut().push(Some(on)));
+        let a = asked.clone(); ui.on_pair(move |_| a.borrow_mut().push(None));
+        ui.show().unwrap();
+        let draw = |screen: &mut Screen, phase, torch, name: &str| { show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: true, phase, torch, ..Default::default() }, &mut 0, || None); screen.draw_ui(); if let Ok(d) = std::env::var("PICTURES") && !name.is_empty() { screen.save_ppm(&format!("{d}/{name}.ppm")).unwrap(); } screen.ram.clone() };
+        let touch = |screen: &mut Screen, x: f32, y: f32| { screen.dispatch(panel::Touch::Down(x, y)); screen.dispatch(panel::Touch::Up(x, y)); };
+        let none = draw(&mut screen, PairPhase::Looking, None, "");
+        let off = draw(&mut screen, PairPhase::Looking, Some(false), "torch-off");
+        touch(&mut screen, 390.0, 500.0);
+        let on = draw(&mut screen, PairPhase::Looking, Some(true), "torch-on");
+        touch(&mut screen, 390.0, 500.0);
+        // the button asks for the other state and leaves the window open
+        assert_eq!(*asked.borrow(), [Some(true), Some(false)]);
+        // nothing but the button's own place changes: 150 x 80 at (314, 461)
+        for (a, b) in [(&none, &off), (&off, &on)] {
+            let d: Vec<_> = (0..800 * 480).filter(|&i| a[i] != b[i]).map(|i| (i % 480, i / 480)).collect();
+            assert!(!d.is_empty() && d.iter().all(|&(x, y)| (314..464).contains(&x) && (461..541).contains(&y)), "{:?}", d.first());
+        }
+        // no button once the camera is done, whatever the lamp does
+        assert!(draw(&mut screen, PairPhase::Connecting, Some(true), "") == draw(&mut screen, PairPhase::Connecting, None, ""));
+        assert_eq!((lit("high", 249), lit("high", 250), lit("medium", 999), lit("medium", 1_000), lit("low", 1_234)), (true, false, true, false, true));
     }
     #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
         for (p, colour) in ALARM {
