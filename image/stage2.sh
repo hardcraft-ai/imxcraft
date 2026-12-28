@@ -31,6 +31,7 @@ if [ "$KERNEL" = backports ]; then # the pin keeps image and headers from the sa
 fi
 P=; [ ! -f $B/packages ] || P=$(sed 's/#.*//' $B/packages)
 [ -z "$P" ] || apt-get -qy install $P
+[ "$LEAN" != yes ] || apt-get -qy install dropbear-bin
 V=$(readlink /vmlinuz); V=${V#*vmlinuz-}
 
 # Files only: copying a directory would give its mode to /etc and others
@@ -81,3 +82,4 @@ printf 'nameserver 9.9.9.9\nnameserver 1.1.1.1\n' > /etc/resolv.conf
 /usr/lib/systemd/systemd-update-done # otherwise the first start rebuilds the library cache, which is slow on a small board
 dpkg-query -W -f '${Package} ${Version}\n' > /etc/imxcraft/packages
 [ "$(stat -c '%a%u' / /etc /etc/systemd/system /usr/local/bin /boot /root | xargs)" = "7550 7550 7550 7550 7550 7000" ] || { echo "wrong directory modes:"; stat -c '%a %u %n' / /etc /etc/systemd/system /usr/local/bin /boot /root; exit 1; }
+[ "$LEAN" != yes ] || bash /image/lean.sh /image/lean $B/lean.conf /var/tmp/lean

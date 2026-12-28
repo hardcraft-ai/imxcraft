@@ -26,7 +26,7 @@ add() {
 for p in $PROGRAMS; do f=$(command -v "$p") || { echo "no program: $p"; exit 1; }; add "$f"; done
 for f in $FILES; do add "$f"; done
 [ ! -f /root/.ssh/authorized_keys ] || { add /root/.ssh/authorized_keys; chmod 700 "$R/root/.ssh"; }
-for u in $UNITS; do for d in /etc/systemd/system /usr/lib/systemd/system; do [ ! -e "$d/$u" ] || { add "$d/$u"; break; }; done; [ ! -d "/usr/lib/systemd/system/$u.d" ] || add "/usr/lib/systemd/system/$u.d"; done
+for u in $UNITS; do for d in /etc/systemd/system /usr/lib/systemd/system; do [ ! -e "$d/$u" ] || { add "$d/$u"; break; }; done; for d in /usr/lib/systemd/system /etc/systemd/system; do [ ! -d "$d/$u.d" ] || add "$d/$u.d"; done; done
 # Libraries: what the loader says, and what is opened only when needed
 D=/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || basename "$(dirname "$(find /usr/lib -maxdepth 2 -name 'libc.so.6' | head -1)")")
 for l in $LIBRARIES; do add "$D/$l"; done
@@ -60,7 +60,7 @@ for u in ${ENABLE:-}; do mkdir -p "$R/etc/systemd/system/multi-user.target.wants
 # What it is made of
 { cat "$OUT/list"; } | sort -u | while read -r f; do echo "$f"; case $f in /usr/bin/*|/usr/sbin/*|/usr/lib/*) echo "${f#/usr}";; esac; done | { xargs dpkg -S 2>/dev/null || true; } | grep -v '^diversion' | sed 's/: .*//; s/, /\n/g; s/:[a-z0-9]*$//' | sort -u > "$OUT/names"
 xargs dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' < "$OUT/names" > "$OUT/packages.txt"
-{ printf '{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"metadata":{"component":{"type":"operating-system","name":"%s"}},"components":[' "$(hostname)"
+{ printf '{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"metadata":{"component":{"type":"operating-system","name":"%s"}},"components":[' "$(cat /etc/hostname)"
   awk '{v=$2; gsub(/\+/,"%2B",v); gsub(/:/,"%3A",v); printf "%s{\"type\":\"library\",\"name\":\"%s\",\"version\":\"%s\",\"purl\":\"pkg:deb/debian/%s@%s?arch=armhf&distro=debian-13\"}", (NR>1?",":""), $1, $2, $1, v}' "$OUT/packages.txt"; printf ']}\n'; } > "$OUT/sbom.cdx.json"
 install -D -m 644 "$OUT/packages.txt" "$R/etc/imxcraft/packages"
 # Nothing may ask for a library that is not there
