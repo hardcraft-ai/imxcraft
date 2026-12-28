@@ -3,23 +3,25 @@
 //!
 //! Wiring: a Grove Si1151 light sensor, SDA GP4 (pin 6), SCL GP5 (pin 7), 3V3 (pin 36), GND (pin 38).
 //! LED: short flash every 2 s = waiting for a hub, on = a hub is paired, fast = no label written (provision.py).
+//! The program runs from RAM and can be changed over the air: change.rs, and the boot loader in boot/.
 //! USB serial port: a line of state every second; `bootsel` and a line end goes to the boot ROM's drive.
 //! NOT a medical device.
 #![no_std]
 #![no_main]
+mod change;
 mod radio_spi;
 mod si1151;
 
 use core::fmt::Write as _;
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::{join::join, select::{Either, Either3::{First, Second, Third}, select, select3}};
+use embassy_futures::{join::join, select::{Either3::{First, Second, Third}, select, select3}};
 use embassy_rp::interrupt; // the module and the attribute
 use embassy_rp::{bind_interrupts, clocks::RoscRng, dma, gpio::{Level, Output, OutputOpenDrain}, i2c, interrupt::{InterruptExt, Priority}, peripherals::{DMA_CH0, PIO0, USB}, pio, rom_data, usb, watchdog::Watchdog};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex as M, channel::Channel, signal::Signal};
+use embassy_sync::{blocking_mutex::{Mutex, raw::CriticalSectionRawMutex as M}, channel::Channel, signal::Signal};
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass};
 use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
-use sensor_proto::{LIGHT, Message, SAMPLES, Session, VERSION, Validity};
+use sensor_proto::{LIGHT, Message, SAMPLES, Session, VERSION, Validity, air::{self, About, Use}};
 use static_cell::StaticCell;
 use trouble_host::prelude::*;
 
@@ -55,6 +57,19 @@ static SENT: AtomicU32 = AtomicU32::new(0);
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 static NO_BEACON: AtomicU32 = AtomicU32::new(0);
 
+/// What everybody may hear of it: free or whose, since when, and how the hub is heard (sensor_proto::air).
+#[derive(Clone, Copy)]
+struct Tells { state: Use, hub: Option<air::Hub>, since: Instant, dbm: Option<i8> }
+static TELLS: Mutex<M, core::cell::Cell<Tells>> = Mutex::new(core::cell::Cell::new(Tells { state: Use::Free, hub: None, since: Instant::from_ticks(0), dbm: None }));
+fn tells(f: impl FnOnce(&mut Tells)) { TELLS.lock(|c| { let mut t = c.get(); f(&mut t); c.set(t); }) }
+fn packet() -> air::Packet { let t = TELLS.lock(|c| c.get()); About { state: t.state, hub: t.hub, since_s: t.since.elapsed().as_secs().min(u32::MAX as u64) as u32, dbm: t.dbm }.packet(NAME) }
+/// How often what is told is brought up to date.
+const TELL: Duration = Duration::from_secs(2);
+/// So long after a link has ended, or the power has come, it shows itself often: a hub gets it in a moment.
+const QUICK: Duration = Duration::from_secs(30);
+/// The hub said goodbye.
+static LET_GO: AtomicBool = AtomicBool::new(false);
+
 /// The label's address and key in the last 4 kB of the flash, written by provision.py.
 struct Identity { address: [u8; 6], key: [u8; 16] }
 fn identity() -> Option<Identity> {
@@ -63,6 +78,20 @@ fn identity() -> Option<Identity> {
     let sum: u16 = b[8..30].iter().map(|v| *v as u16).sum();
     if &b[..8] != b"IMXCKEY1" || b[30..] != sum.to_le_bytes() { return None; }
     Some(Identity { address: b[8..14].try_into().unwrap(), key: b[14..30].try_into().unwrap() })
+}
+
+/// What the radio chip is loaded with, from its own place in the flash (build.rs, boot/src/lib.rs).
+fn radio_files() -> [&'static aligned::Aligned<aligned::A4, [u8]>; 4] {
+    let head = pico_boot::flash(pico_boot::RADIO, 24);
+    if !head.starts_with(b"IMXCRAD1") { rom_data::reset_to_usb_boot(0, 0); }
+    let mut at = pico_boot::RADIO + 24;
+    core::array::from_fn(|i| {
+        let n = u32::from_le_bytes(head[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
+        let b = pico_boot::flash(at, n);
+        at += n.next_multiple_of(4);
+        // SAFETY: `Aligned` is the bytes and nothing else, and each part begins at a multiple of four
+        unsafe { &*(b as *const [u8] as *const aligned::Aligned<aligned::A4, [u8]>) }
+    })
 }
 
 type Radio = cyw43::Runner<'static, cyw43::SpiBus<Output<'static>, radio_spi::RadioSpi<'static, PIO0, 0>>>;
@@ -144,6 +173,20 @@ async fn measure_task(mut bus: i2c::I2c<'static, embassy_rp::peripherals::I2C0, 
     }
 }
 
+/// The chip's own temperature, some degrees above the air's: 27 °C is 0,706 V, and 1,721 mV less for each degree more.
+#[cfg(feature = "chip-temperature")]
+#[embassy_executor::task]
+async fn temperature_task(mut adc: embassy_rp::adc::Adc<'static, embassy_rp::adc::Blocking>, mut chip: embassy_rp::adc::Channel<'static>) -> ! {
+    let mut tick = Ticker::every(Duration::from_secs(1));
+    loop {
+        tick.next().await;
+        let sum: u32 = (0..64).map(|_| adc.blocking_read(&mut chip).unwrap_or(0) as u32).sum();
+        let volt = sum as f32 / 64.0 * 3.3 / 4096.0;
+        if OUT.is_full() { let _ = OUT.try_receive(); }
+        let _ = OUT.try_send((Instant::now(), Message::Value { what: sensor_proto::CHIP, validity: Validity::Valid, milli: ((27.0 - (volt - 0.706) / 0.001721) * 1_000.0) as i32 }));
+    }
+}
+
 #[gatt_server]
 struct Server { hub: HubService }
 #[gatt_service(uuid = "5c0a0001-69d2-4f0e-9b57-1f3a8c26d4e1")]
@@ -151,7 +194,7 @@ struct HubService {
     #[characteristic(uuid = "5c0a0002-69d2-4f0e-9b57-1f3a8c26d4e1", read)]
     session: [u8; 17],
     #[characteristic(uuid = "5c0a0003-69d2-4f0e-9b57-1f3a8c26d4e1", write)]
-    proof: heapless::Vec<u8, 32>,
+    proof: heapless::Vec<u8, { sensor_proto::MAX_WRITE }>,
     #[characteristic(uuid = "5c0a0004-69d2-4f0e-9b57-1f3a8c26d4e1", notify)]
     data: heapless::Vec<u8, 128>,
 }
@@ -166,13 +209,16 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
     stack.set_io_capabilities(IoCapabilities::NoInputNoOutput);
     let Host { mut peripheral, mut runner, .. } = stack.build();
     let server = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig { name: NAME, appearance: &appearance::UNKNOWN })).unwrap();
-    let mut adv = [0u8; 31];
-    let len = AdStructure::encode_slice(&[AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED), AdStructure::CompleteLocalName(NAME.as_bytes())], &mut adv).unwrap_or(0);
     let serve = async {
+        let mut free = Instant::now();
         loop {
             STATE.store(1, Relaxed);
-            let Ok(a) = peripheral.advertise(&Default::default(), Advertisement::ConnectableScannableUndirected { adv_data: &adv[..len], scan_data: &[] }).await else { Timer::after_millis(50).await; continue }; // the beacon is still ending
-            let Ok(conn) = a.accept().await else { continue };
+            let quick = free.elapsed() < QUICK;
+            let (interval_min, interval_max) = if quick { (Duration::from_millis(20), Duration::from_millis(30)) } else { (Duration::from_millis(160), Duration::from_millis(160)) };
+            let Ok(a) = peripheral.advertise(&AdvertisementParameters { interval_min, interval_max, ..Default::default() }, Advertisement::ConnectableScannableUndirected { adv_data: &packet(), scan_data: &[] }).await else { Timer::after_millis(50).await; continue }; // the beacon is still ending
+            let news = async { loop { Timer::after(TELL).await; let _ = peripheral.update_adv_data(Advertisement::ConnectableScannableUndirected { adv_data: &packet(), scan_data: &[] }).await; } };
+            let enough = async { if quick { Timer::at(free + QUICK).await } else { core::future::pending().await } };
+            let First(Ok(conn)) = select3(a.accept(), news, enough).await else { continue };
             let Ok(conn) = conn.with_attribute_server(&server) else { continue };
             STATE.store(2, Relaxed);
             let _ = conn.raw().set_bondable(false); // for this session only
@@ -185,23 +231,36 @@ async fn ble_task(bt: cyw43::bluetooth::BtDriver<'static>, me: Identity) -> ! {
             if let Ok(Some(session)) = with_timeout(Duration::from_secs(20), prove(&server, &conn, &me.key, &number)).await {
                 STATE.store(3, Relaxed);
                 STOP.reset();
+                LET_GO.store(false, Relaxed);
+                tells(|t| *t = Tells { state: Use::InUse, hub: None, since: Instant::now(), dbm: None });
+                change::hub(true);
                 let word = session.is_sealed().then(|| session.stop());
+                let hub = session.reader();
+                change::hello();
                 // seen also while in use, though not to be connected to: another hub held against it can ask for it
                 let beacon = async {
                     let often = AdvertisementParameters { interval_min: Duration::from_millis(150), interval_max: Duration::from_millis(200), ..Default::default() };
                     loop {
-                        match peripheral.advertise(&often, Advertisement::NonconnectableNonscannableUndirected { adv_data: &adv[..len] }).await {
-                            Ok(_on) => core::future::pending::<()>().await,
+                        match peripheral.advertise(&often, Advertisement::NonconnectableNonscannableUndirected { adv_data: &packet() }).await {
+                            Ok(_on) => loop {
+                                Timer::after(TELL).await;
+                                if let Ok(d) = conn.raw().rssi(&stack).await { tells(|t| t.dbm = Some(d)); }
+                                let _ = peripheral.update_adv_data(Advertisement::NonconnectableNonscannableUndirected { adv_data: &packet() }).await;
+                            },
                             Err(_) => { NO_BEACON.fetch_add(1, Relaxed); Timer::after_secs(1).await; }
                         }
                     }
                 };
+                let ended = select3(events(&server, &conn, word, Some(&hub)), give(&server, &conn, session), beacon).await;
+                change::hub(false);
+                free = Instant::now();
+                tells(|t| (t.state, t.since) = (if LET_GO.load(Relaxed) { Use::LetGo } else { Use::Lost }, Instant::now()));
                 // the hub has gone: at once to be found again
-                if let First(()) = select3(events(&server, &conn, word), give(&server, &conn, session), beacon).await { continue; }
-                if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn, None)).await { continue; }
-            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn, None)).await; } // the refusal goes out first
+                if let First(()) = ended { continue; }
+                if let Ok(()) = with_timeout(Duration::from_secs(1), events(&server, &conn, None, None)).await { continue; }
+            } else { REFUSED.fetch_add(1, Relaxed); let _ = with_timeout(Duration::from_millis(300), events(&server, &conn, None, None)).await; } // the refusal goes out first
             conn.raw().disconnect();
-            let _ = with_timeout(Duration::from_secs(2), events(&server, &conn, None)).await;
+            let _ = with_timeout(Duration::from_secs(2), events(&server, &conn, None, None)).await;
         }
     };
     let run = async { loop { let _ = runner.run().await; Timer::after_secs(1).await; } };
@@ -234,14 +293,19 @@ async fn prove(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketP
     }
 }
 /// Until the link has ended.
-async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, sealed: Option<[u8; 16]>) {
+async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, sealed: Option<[u8; 16]>, hub: Option<&Session>) {
     loop {
         match conn.next().await {
             GattConnectionEvent::Disconnected { .. } => return,
             GattConnectionEvent::Gatt { event } => {
                 let stop = matches!(&event, GattEvent::Write(w) if w.handle() == server.hub.proof.handle && match &sealed { Some(s) => w.data() == s, None => w.data() == sensor_proto::STOP });
+                // a new program: the answer goes when this piece is in the flash, and the hub sends no other before
+                let ready = match (&event, hub) { (GattEvent::Write(w), Some(hub)) if !stop && w.handle() == server.hub.proof.handle => change::take(hub, w.data()), _ => false };
+                if let (GattEvent::Write(w), Some(hub)) = (&event, hub) && w.handle() == server.hub.proof.handle && let Some(id) = hub.is_hub(w.data()) { tells(|t| t.hub = Some(id)); }
                 if let Ok(r) = event.accept() { r.send().await; }
-                if stop { STOP.signal(()); }
+                if stop { LET_GO.store(true, Relaxed); STOP.signal(()); }
+                // what the hub is told of it goes out first
+                if ready { Timer::after_millis(500).await; cortex_m::peripheral::SCB::sys_reset(); }
             }
             _ => {}
         }
@@ -250,7 +314,7 @@ async fn events(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacket
 async fn give(server: &Server<'_>, conn: &GattConnection<'_, '_, DefaultPacketPool>, mut session: Session) {
     let mut behind = true; // until what had waited has been sent
     loop {
-        let Either::First((at, m)) = select(OUT.receive(), STOP.wait()).await else { return };
+        let (at, m) = match select3(change::NEWS.receive(), OUT.receive(), STOP.wait()).await { First(m) => (Instant::now(), m), Second(x) => x, Third(()) => return };
         let age = at.elapsed();
         behind &= age > Duration::from_millis(150);
         if age > if behind { OLDEST } else { LATE } { continue; }
@@ -285,10 +349,7 @@ async fn main(spawner: Spawner) {
 
     free_bus(OutputOpenDrain::new(p.PIN_5.reborrow(), Level::High), OutputOpenDrain::new(p.PIN_4.reborrow(), Level::High)).await;
 
-    let fw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0.bin"));
-    let clm = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_clm.bin"));
-    let nvram = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/nvram_rp2040.bin"));
-    let btfw = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/43439A0_btfw.bin"));
+    let [fw, clm, nvram, btfw] = radio_files();
     let mut pio = pio::Pio::new(p.PIO0, Irqs);
     let spi = radio_spi::RadioSpi::new(&mut pio.common, pio.sm0, 3, pio.irq0, Output::new(p.PIN_25, Level::High), p.PIN_24, p.PIN_29, dma::Channel::new(p.DMA_CH0, Irqs));
     static RADIO: StaticCell<cyw43::State> = StaticCell::new();
@@ -301,6 +362,8 @@ async fn main(spawner: Spawner) {
     // only now: it would take time from the radio's start, which the watchdog limits
     let mut bus = i2c::Config::default();
     bus.frequency = 400_000;
+    #[cfg(feature = "chip-temperature")]
+    spawner.spawn(temperature_task(embassy_rp::adc::Adc::new_blocking(p.ADC, Default::default()), embassy_rp::adc::Channel::new_temp_sensor(p.ADC_TEMP_SENSOR)).unwrap());
     interrupt::SWI_IRQ_0.set_priority(Priority::P3); // after the radio's and USB's
     MEASURING.start(interrupt::SWI_IRQ_0).spawn(measure_task(i2c::I2c::new_blocking(p.I2C0, p.PIN_5, p.PIN_4, bus)).unwrap());
     if let Some(me) = me { spawner.spawn(ble_task(bt, me).unwrap()); }
@@ -320,9 +383,12 @@ async fn main(spawner: Spawner) {
             match select3(tick.next(), rx.read_packet(&mut buf), line.control_changed()).await {
                 First(()) => {
                     dog.feed(Duration::from_secs(8));
-                    let mut s = heapless::String::<192>::new();
+                    change::watch();
+                    #[cfg(feature = "faulty")]
+                    if Instant::now().as_secs() > 3 { panic!(); } // a fault made on purpose
+                    let mut s = heapless::String::<240>::new();
                     let lux = MILLILUX.load(Relaxed);
-                    let _ = write!(s, "{} s, {}, light sensor {}, {}.{:03} lx, reading {} us, sent {}, refused {}, beacon failed {}\r\n", Instant::now().as_secs(),
+                    let _ = write!(s, "{} s, program {}, {}, light sensor {}, {}.{:03} lx, reading {} us, sent {}, refused {}, beacon failed {}\r\n", Instant::now().as_secs(), change::running().as_ref().map_or("?", |h| h.version()),
                         ["no label", "waiting for a hub", "connected", "paired"][STATE.load(Relaxed) as usize & 3], if SENSOR.load(Relaxed) { "ok" } else { "missing" },
                         lux / 1_000, lux % 1_000, TOOK_US.load(Relaxed), SENT.load(Relaxed), REFUSED.load(Relaxed), NO_BEACON.load(Relaxed));
                     if tx.dtr() { let _ = with_timeout(Duration::from_millis(200), async { for p in s.as_bytes().chunks(63) { if tx.write_packet(p).await.is_err() { break; } } }).await; }

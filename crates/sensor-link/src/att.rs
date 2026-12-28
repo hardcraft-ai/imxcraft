@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The few requests of Bluetooth LE's attribute protocol that one known sensor needs, over the kernel's own L2CAP socket.
-//! The kernel pairs and encrypts the link before `connect` returns.
+//! Bluetooth's own encryption is not asked for: the packets are encrypted with a key made from the sensor's label (a sealed session
+//! of `sensor-proto`). Bluetooth's pairing took more than a second at every connection and brought nothing that the label's key does not.
 use std::{io::{self, Error, ErrorKind}, os::fd::{AsRawFd, FromRawFd, OwnedFd}, time::{Duration, Instant}};
 
 #[repr(C)]
@@ -15,15 +16,20 @@ fn bad(what: &str) -> Error { Error::new(ErrorKind::InvalidData, what.to_string(
 impl Link {
     /// `address`: a static random one, most significant byte first.
     ///
-    /// Several short tries. The radio reports an address once a scan and drops the rest as repeated: when it has heard a sensor
-    /// that another hub is just letting go, still not to be connected to, only a new scan hears that it is free.
-    pub fn connect(address: [u8; 6], limit: Duration) -> io::Result<Link> {
+    /// `radio` tells when the sensor can be connected to. Where nobody listens, several tries, each a little longer: the radio reports an
+    /// address once a scan, so when it has heard a sensor in use, only a new scan hears that it is free.
+    pub fn connect(address: [u8; 6], limit: Duration, radio: &crate::nearby::Radio, over: impl Fn() -> bool) -> io::Result<Link> {
         let end = Instant::now() + limit;
-        let mut one = Duration::from_millis(450);
+        let mut one = Duration::from_millis(if radio.listens() { 1_500 } else { 450 });
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            match Link::attempt(address, one.min(left).max(Duration::from_millis(100))) {
-                Err(_) if left > one => std::thread::sleep(Duration::from_millis(20)),
+            if !radio.until_free(address, left, &over) { return Err(ErrorKind::TimedOut.into()); }
+            let quiet = radio.quiet();
+            crate::level::unpair(address); // also what a try that broke off has left
+            let r = Link::attempt(address, one.min(left).max(Duration::from_millis(100)));
+            drop(quiet);
+            match r {
+                Err(e) if left > one && !over() => std::thread::sleep(Duration::from_millis(if e.raw_os_error() == Some(libc::EBUSY) { 200 } else { 20 })),
                 r => return r,
             }
             one = (one * 3 / 2).min(Duration::from_secs(4)); // a weak one is heard seldom
@@ -37,8 +43,6 @@ impl Link {
             ok(libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))?;
             let own = Address { family: 31, psm: 0, address: [0; 6], cid: ATT_CHANNEL.to_le(), kind: LE_PUBLIC };
             ok(libc::bind(fd.as_raw_fd(), (&raw const own).cast(), len))?;
-            let encrypted: [u8; 2] = [2, 0]; // BT_SECURITY_MEDIUM
-            ok(libc::setsockopt(fd.as_raw_fd(), 274, 4, encrypted.as_ptr().cast(), 2))?;
             let t = libc::timeval { tv_sec: limit.as_secs() as _, tv_usec: limit.subsec_micros() as _ };
             ok(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const t).cast(), size_of_val(&t) as u32))?;
             let mut to = Address { family: 31, psm: 0, address, cid: ATT_CHANNEL.to_le(), kind: LE_RANDOM };

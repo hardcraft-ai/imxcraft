@@ -3,36 +3,23 @@
 //! is paired, for Bluetooth and Wi-Fi share one radio: until then only the first piece is known, which has the signed manifest.
 //! What came is kept over a cut and gone on with.
 use crate::package::{self, Manifest};
-use std::{fs, io::{self, Write}, process::{Command, Stdio}, sync::mpsc, time::{Duration, Instant}};
+use hub_ipc::server;
+use std::{fs, io::{self, Write}, sync::mpsc, time::{Duration, Instant}};
 
-const SETTINGS: &str = "/etc/default/hub-link";
 const FIRST: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(15 * 60);
 const AFTER_TROUBLE: Duration = Duration::from_secs(60);
 
 pub struct Net { url: String, token: String, next: Instant, work: Option<mpsc::Receiver<io::Result<Vec<u8>>>>, have: Vec<u8>, manifest: Option<Manifest>, whole: bool }
-/// `IMX_URL=wss://host/ingest` and `IMX_TOKEN=…` of the settings file.
-fn settings(text: &str) -> Option<(String, String)> {
-    let get = |n: &str| text.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=').map(|v| v.trim().trim_matches('"').to_string())).filter(|v| !v.is_empty());
-    let url = get("IMX_URL")?;
-    Some((url.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1), get("IMX_TOKEN")?))
-}
-/// curl knows TLS, slow networks and time limits. The token goes through its standard input, not on the command line that anybody can read.
-fn get(url: &str, token: &str) -> io::Result<Vec<u8>> {
-    let mut c = Command::new("curl").args(["-sS", "--fail", "--max-time", "60", "--connect-timeout", "10", "--max-filesize", "1000000", "-K", "-", url]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    c.stdin.take().expect("piped").write_all(format!("header = \"Authorization: Bearer {token}\"\n").as_bytes())?;
-    let o = c.wait_with_output()?;
-    if o.status.success() { Ok(o.stdout) } else { Err(io::Error::other(String::from_utf8_lossy(&o.stderr).trim().to_string())) }
-}
 impl Net {
     pub fn new(product: &str) -> Option<Net> {
-        let (url, token) = settings(&fs::read_to_string(SETTINGS).ok()?)?;
+        let (url, token) = server::settings(&fs::read_to_string(server::SETTINGS).ok()?)?;
         Some(Net { url: format!("{url}?update={product}"), token, next: Instant::now() + FIRST, work: None, have: vec![], manifest: None, whole: false })
     }
     pub fn waits(&self) -> Option<&Manifest> { self.manifest.as_ref().filter(|_| !self.whole) }
     fn begin(&mut self) {
         let (tell, work) = mpsc::channel(); let (url, token) = (format!("{}&from={}", self.url, self.have.len()), self.token.clone());
-        std::thread::spawn(move || { let _ = tell.send(get(&url, &token)); });
+        std::thread::spawn(move || { let _ = tell.send(server::get(&url, &token)); });
         self.work = Some(work);
     }
     fn drop_it(&mut self, wait: Duration) { self.have.clear(); self.manifest = None; self.whole = false; self.next = Instant::now() + wait; }
@@ -71,8 +58,8 @@ impl Net {
 mod tests {
     use super::*;
     #[test] fn the_address_and_the_token_come_from_the_links_settings() {
-        assert_eq!(settings("# x\nIMX_URL=wss://example.org/ingest\nIMX_TOKEN=abc\n"), Some(("https://example.org/ingest".into(), "abc".into())));
-        assert_eq!(settings("IMX_URL=wss://example.org/ingest\n"), None);
+        assert_eq!(server::settings("# x\nIMX_URL=wss://example.org/ingest\nIMX_TOKEN=abc\n"), Some(("https://example.org/ingest".into(), "abc".into())));
+        assert_eq!(server::settings("IMX_URL=wss://example.org/ingest\n"), None);
     }
     #[test] fn nothing_but_the_first_piece_is_fetched_while_a_sensor_is_paired() {
         use std::{io::{BufRead, BufReader}, net::TcpListener, sync::{Arc, Mutex}};

@@ -55,6 +55,7 @@ fn main() {
     let pairs = Rc::new(RefCell::new(Vec::<PairRequest>::new()));
     let a = pairs.clone(); ui.on_pair(move |on| a.borrow_mut().push(if on { PairRequest::Open } else { PairRequest::Close }));
     let a = pairs.clone(); ui.on_pair_near(move || a.borrow_mut().push(PairRequest::Accept));
+    let a = pairs.clone(); ui.on_give(move |to| a.borrow_mut().push(PairRequest::Give { to: to.into() }));
     let (a, h) = (pairs.clone(), asked.clone()); ui.on_unpair(move || { a.borrow_mut().extend([PairRequest::Forget, PairRequest::Close]); h.borrow_mut().push(ToHub::UseSimulator); });
     let (mut door, mut pair, mut picture): (Option<Peer>, PairState, u32) = (None, PairState::default(), 0);
 
@@ -108,7 +109,7 @@ fn main() {
         // the new picture first, then the light
         if want != lit { if lit == Light::Off { screen.renew_all(); screen.power(true); } lit = want; if let Some(l) = &lamp { match want { Light::Full => l.full(), Light::Dim => l.dim(), Light::Off => l.off() } } }
 
-        trace.draw(&last, covers(&last) || word.is_some() || pair.open, ok, mono, &mut screen);
+        trace.draw(&last, covers(&last) || word.is_some() || pair.open || ui.get_around_open(), ok, mono, &mut screen);
         if std::mem::take(&mut shot) && screen.save_ppm(hub_ipc::SHOT).is_ok() && let Some(h) = &mut hub { h.send(&ToHub::ShotDone); }
     }
 }

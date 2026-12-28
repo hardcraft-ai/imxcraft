@@ -4,7 +4,8 @@
 //! connect to, a loudspeaker, and a connection to the server. It decides nothing.
 //!
 //! Both ways are JSON texts, [`In`] and [`Out`]. Call [`Phone::tick`] some 30 times a second also while nothing is drawn, for
-//! alarms, and [`Phone::frame`] for each picture. A telephone stops programs that are not on its screen: alarms are then not given.
+//! alarms, and [`Phone::frame`] for each picture. A telephone stops programs that are not on its screen, unless they ask
+//! to go on: alarms are given only while `tick` is called.
 mod sensors;
 use hub::{Feed, external::{Door, External}, tone::{Play, Rhythm, samples}};
 use hub_core::*;
@@ -24,7 +25,10 @@ use wasm_bindgen::prelude::*;
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum In {
     /// An advertisement of one of our sensors. `address` only where the telephone tells it (an iPhone does not). `free`: it can be connected to.
-    Seen { handle: String, #[serde(default)] address: Option<String>, dbm: i32, #[serde(default)] free: bool },
+    /// `about`: what stands after the company's number in its advertisement (`sensor_proto::air`).
+    Seen { handle: String, #[serde(default)] address: Option<String>, dbm: i32, #[serde(default)] free: bool, #[serde(default)] about: Option<String> },
+    /// Another hub's advertisement: what stands after the company's number.
+    SeenHub { hex: String, dbm: i32 },
     /// Connected, notifications on; `hex` is what the session characteristic holds.
     Hello { handle: String, hex: String },
     /// One notification.
@@ -33,8 +37,18 @@ pub enum In {
     /// The connection has ended, or none came.
     Lost { handle: String, #[serde(default)] why: String },
     Tag { uid: String },
+    /// A line from a board on the telephone's USB, which gives measurements as an adapter does on `source.sock`: [`hub_ipc::FromSource`].
+    /// `port`: the telephone's own name for it. Other lines are left alone. `WiredGone`: it was pulled out.
+    Wired { port: String, line: String }, WiredGone { port: String },
+    /// The sensor has answered a write.
+    Written { handle: String },
+    /// What was asked for with [`Out::Fetch`]; without `hex` it could not be had.
+    File { target: String, version: String, #[serde(default)] hex: Option<String> },
+    /// The program of [`Out::Flash`] is in the board and starts, or not.
+    Flashed { port: String, ok: bool },
     CameraFailed,
-    Battery { percent: u8, charging: bool },
+    /// `board`: what else the telephone measures of itself, for the record (`hub_ipc::BOARD`).
+    Battery { percent: u8, charging: bool, #[serde(default)] minutes_full: Option<u32>, #[serde(default)] board: hub_ipc::Board },
     Net { up: bool },
     /// A line from the server.
     Line { text: String },
@@ -48,6 +62,12 @@ pub enum Out {
     Connect { handle: String }, Disconnect { handle: String },
     /// To the proof characteristic, with an answer.
     Write { handle: String, hex: String },
+    /// A signed program from the server the telephone tells its state to: `GET ingest?firmware=TARGET&version=VERSION`.
+    Fetch { target: String, version: String },
+    /// Advertise this after the company's number, so that nobody can connect to it; until the next one.
+    Air { hex: String },
+    /// Write this program, already looked at, into the board on the wire.
+    Flash { port: String, target: String, version: String, hex: String },
     /// Play [`Phone::sound`]; ends the one before.
     Sound { priority: String }, Quiet,
     /// Something was read or paired: a short shake.
@@ -63,7 +83,8 @@ pub enum Out {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 struct Kept { ties: Option<String>, /// The hubs' common key, from the server's label.
-    key: Option<String>, /// Sensor's address by the telephone's own name for it, where it does not tell addresses.
+    key: Option<String>, /// Which hub this is, for others: a number made once.
+    id: Option<String>, /// Sensor's address by the telephone's own name for it, where it does not tell addresses.
     known: Vec<(String, String)> }
 
 #[cfg(target_arch = "wasm32")]
@@ -94,7 +115,7 @@ pub struct Phone {
     f: Arc<Profile>, feed: Feed, engine: Engine, sensors: Sensors, rhythm: Rhythm,
     ui: Monitor, screen: Screen, trace: Trace, last: State, picture: Option<Vec<u8>>, shown: u32, fi: bool, rgba: Vec<u8>,
     asked: Asked, out: Vec<Out>, kept: Kept,
-    battery: Option<hub_ipc::Battery>, net: bool, notice: Option<(String, u64)>,
+    battery: Option<hub_ipc::Battery>, board: hub_ipc::Board, net: bool, notice: Option<(String, u64)>,
     start: Option<f64>, prev: u64, sent: u64, told: Option<(bool, Vec<std::mem::Discriminant<Shown>>)>, looks: u32,
 }
 
@@ -104,7 +125,9 @@ impl Phone {
     #[wasm_bindgen(constructor)]
     pub fn new(fi: bool, kept: &str, near: i32) -> Phone {
         let f = Arc::new(Profile::read(profile::GREENHOUSE).expect("built in"));
-        let kept: Kept = serde_json::from_str(kept).unwrap_or_default();
+        let mut kept: Kept = serde_json::from_str(kept).unwrap_or_default();
+        let new = kept.id.is_none();
+        kept.id.get_or_insert_with(|| hex(&random()[..3]));
         let (sensors, mut lines) = Sensors::new(&kept, near);
         let door: Door = Box::new(move || lines());
         let feed = Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: External::new(door, f.clone()), live: false, profile: f.clone() };
@@ -120,23 +143,31 @@ impl Phone {
         let a = ask(&asked); ui.on_next_scenario(move || a(Ask::Hub(ToHub::NextScenario)));
         let a = ask(&asked); ui.on_ai_switch(move |on| a(Ask::Hub(ToHub::AgentEnabled { on })));
         let a = ask(&asked); ui.on_pair(move |on| a(Ask::Pair(if on { P::Open } else { P::Close })));
+        let a = ask(&asked); ui.on_give(move |to| a(Ask::Pair(P::Give { to: to.into() })));
         let a = ask(&asked); ui.on_pair_near(move || a(Ask::Pair(P::Accept)));
         let a = ask(&asked); ui.on_unpair(move || { a(Ask::Pair(P::Forget)); a(Ask::Pair(P::Close)); a(Ask::Hub(ToHub::UseSimulator)); });
+        let out = if new { vec![Out::Keep { text: serde_json::to_string(&kept).expect("plain data") }] } else { vec![] };
         Phone { engine: Engine::new(f.rules(), Ageing::default()), f, feed, sensors, rhythm: Rhythm::default(), ui, screen, trace: Trace::default(), last: State::default(), picture: None, shown: 0, fi, rgba: vec![255; 480 * 800 * 4],
-            asked, out: vec![], kept, battery: None, net: false, notice: None, start: None, prev: 0, sent: 0, told: None, looks: 0 }
+            asked, out, kept, battery: None, board: Default::default(), net: false, notice: None, start: None, prev: 0, sent: 0, told: None, looks: 0 }
     }
     /// 0 down, 1 moved, 2 up; on the picture of 480 x 800.
     pub fn touch(&self, what: u8, x: f32, y: f32) { self.screen.dispatch(match what { 0 => Touch::Down(x, y), 1 => Touch::Move(x, y), _ => Touch::Up(x, y) }); }
     /// One [`In`]. False: not understood.
     pub fn tell(&mut self, text: &str) -> bool {
         match serde_json::from_str(text) {
-            Ok(In::Battery { percent, charging }) => self.battery = (percent <= 100).then_some(hub_ipc::Battery { percent, charging, minutes_left: None }),
-            Ok(In::Net { up }) => { self.net = up; self.sensors.server = up; }
+            Ok(In::Battery { percent, charging, minutes_full, board }) => { self.battery = (percent <= 100).then_some(hub_ipc::Battery { percent, charging, minutes_left: None, minutes_full }); self.sensors.percent = Some(percent).filter(|p| *p <= 100); self.board = board; }
+            Ok(In::Net { up }) => { self.net = up; self.sensors.net(up); }
             Ok(i) => self.sensors.tell(i),
             Err(_) => return false,
         }
         true
     }
+    /// What people call this telephone, for the screens of others: its model, not its owner.
+    pub fn name(&mut self, name: &str) { self.sensors.name(name); }
+    /// Its owner lets those signed in at the server's page pair sensors to this telephone and let them go.
+    pub fn remote(&mut self, on: bool) { self.sensors.remote = on; }
+    /// The public key, 64 hexadecimal, of those whose programs are given to sensors. Without it none is.
+    pub fn firmware_key(&mut self, key: &str) { self.sensors.programs = pairing::program::Programs::new(unhex(key).and_then(|k| k.try_into().ok())); }
     /// The camera's picture, [`Phone::look_width`] x [`Phone::look_height`] RGBA, whichever comes: codes are looked for in every third.
     pub fn look(&mut self, rgba: &[u8]) {
         let (w, h) = (hub_ipc::PREVIEW_W, hub_ipc::PREVIEW_H);
@@ -157,6 +188,18 @@ impl Phone {
         let asked = self.asked.take();
         for a in asked { changed = true; match a { Ask::Pair(r) => self.sensors.ask(r), Ask::Hub(m) => self.hub(m, now) } }
         self.sensors.tick(&mut self.out);
+        for (sensor, phase, version) in std::mem::take(&mut self.sensors.programs.news) {
+            use hub_ipc::FirmwarePhase as F;
+            let s = &sensor[sensor.len().saturating_sub(4)..];
+            match phase {
+                F::Sending => self.say(Text::new(&format!("Anturille {s} siirtyy ohjelma {version}. Mittaus jatkuu."), &format!("Program {version} goes to sensor {s}. Measuring goes on."))),
+                F::Starting => self.say(Text::new(&format!("Anturi {s} vaihtaa ohjelmaan {version}"), &format!("Sensor {s} changes to program {version}"))),
+                F::Back => self.say(Text::new(&format!("Uusi ohjelma ei toiminut. Anturi {s} palasi edelliseen."), &format!("The new program did not work. Sensor {s} went back."))),
+                F::Failed => self.say(Text::new(&format!("Anturin {s} ohjelma ei vaihtunut"), &format!("The program of sensor {s} was not changed"))),
+                _ => {}
+            }
+        }
+        if std::mem::take(&mut self.sensors.notice) { self.say(Text::new("Etäkäyttö: tämä puhelin", "Remote use: this telephone")); }
         if self.sensors.keep.take().is_some() { self.keep(); }
         let mut other = self.feed.arrived(now);
         let (mut waves, mut late) = (vec![], vec![]);
@@ -184,7 +227,7 @@ impl Phone {
         if self.notice.as_ref().is_some_and(|n| now >= n.1) { self.notice = None; changed = true; }
         if changed || now - self.sent >= 250 || self.last.source.is_empty() {
             self.sent = now;
-            let rest = State { hub_version: env!("CARGO_PKG_VERSION").into(), battery: self.battery.clone(), notice: self.notice.as_ref().map(|n| n.0.clone()), screen: true, ..Default::default() };
+            let rest = State { hub_version: env!("CARGO_PKG_VERSION").into(), battery: self.battery.clone(), board: self.board.clone(), around: self.sensors.around.clone(), notice: self.notice.as_ref().map(|n| n.0.clone()), screen: true, remote: { use hub_ipc::RemoteWhat::*; if self.sensors.remote { vec![Pair, Release, Show] } else { vec![] } }, ..Default::default() };
             self.last = hub::state(&self.engine, &self.f, &mut self.feed, now, 0, rest);
             self.trace.know(&self.last);
             if self.net { self.line(&FromHub::State(self.last.clone())); }
@@ -203,13 +246,15 @@ impl Phone {
         let picture = &mut self.picture;
         show_pairing(&self.ui, &self.sensors.state, &mut self.shown, || picture.take());
         self.screen.draw_ui();
-        self.trace.draw(&self.last, covers(&self.last) || self.sensors.state.open, true, now, &mut self.screen);
+        self.trace.draw(&self.last, covers(&self.last) || self.sensors.state.open || self.ui.get_around_open(), true, now, &mut self.screen);
         for (o, p) in self.rgba.chunks_exact_mut(4).zip(&self.screen.ram) { o[..3].copy_from_slice(&[(p.0 >> 16) as u8, (p.0 >> 8) as u8, p.0 as u8]); }
     }
     /// Where the picture is in the module's memory: 480 x 800 RGBA.
     pub fn pixels(&self) -> *const u8 { self.rgba.as_ptr() }
     /// What the telephone is to do now, a JSON array of [`Out`].
     pub fn orders(&mut self) -> String { if self.out.is_empty() { "[]".into() } else { serde_json::to_string(&std::mem::take(&mut self.out)).expect("plain data") } }
+    /// What is alarming and not acknowledged, for the telephone's own notice while the screen is out of sight; empty: nothing.
+    pub fn alarm(&self) -> String { self.last.alerts.iter().filter(|a| a.phase != "acknowledged").map(|a| a.text.get(self.fi)).collect::<Vec<_>>().join(", ") }
     /// 48 000 samples a second, -1..1.
     pub fn sound(priority: &str, volume: f32) -> Vec<f32> { samples(match priority { "high" => Priority::High, "medium" => Priority::Medium, _ => Priority::Low }, volume) }
 }

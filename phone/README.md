@@ -9,6 +9,7 @@ What a web page cannot do, the app around it does. They talk in JSON, a list of 
 
 | The page asks for | The app does | The app tells |
 |---|---|---|
+| (a board on the USB: `radios/`) | gives its lines, says `++hub` to it every two seconds | `wired`, `wired_gone` |
 | `connect`, `write`, `disconnect` | Bluetooth LE: scans for the name `imxCraft sensor`, turns the notifications on, reads the session characteristic | `seen`, `hello`, `data`, `level`, `lost` |
 | `sound`, `quiet`, `shake` | plays also when the telephone is on silent | |
 | `keep` | keeps the text where other apps cannot read it | gives it back at the start |
@@ -16,5 +17,12 @@ What a web page cannot do, the app around it does. They talk in JSON, a list of 
 
 The camera is the page's own (`getUserMedia`), so the page has to come from `https://` or an app's own secure origin.
 
-A telephone is not a hub that alarms through the night: once the app is out of sight the system may stop it, and then
-nothing sounds.
+## Out of sight
+
+A telephone stops the clock of a page that nobody sees. An app that has the system's leave to go on (a foreground service on
+Android, Bluetooth and audio in the background on iOS) keeps the hub going from outside: `window.away(true)`, then
+`window.beat()` some three times a second. The answer has the orders and the text of what is alarming, for a notice on the
+locked screen. **An app must watch that the answers come.** When they do not for five seconds, it says so to the person: a
+monitor that has stopped looks the same as one with nothing to tell.
+
+A telephone is still no hub for the night: its system may end any app without a word.

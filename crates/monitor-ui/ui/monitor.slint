@@ -13,6 +13,8 @@ global Ink {
 export global Signs { out property <string> all: "°₀₁₂₃₄₅₆₇₈₉·±×÷‰µ²³→≈–−ÅÄÖåäö"; }
 export struct Reading { value: string, status: string, age: string, limits: string, label: string, unit: string, tint: color }
 
+export struct Neighbour { title: string, how: string, note: string, bright: bool, id: string, takes: bool }
+
 component Small inherits Text { font-size: 26px; color: Ink.second; }
 
 component Tile inherits Rectangle {
@@ -24,7 +26,8 @@ component Tile inherits Rectangle {
     if root.main: Text { x: 6px; y: 4px; height: 150px; vertical-alignment: center; text: root.r.value; font-size: 186px; font-weight: 700; color: root.c; }
     if !root.main: Text { x: 6px; y: 0; height: 96px; vertical-alignment: center; text: root.r.value; font-size: 83px; font-weight: 700; color: root.c; }
     if root.main: Text { x: root.side; y: 14px; text: root.r.label; font-size: 33px; font-weight: 700; color: root.r.tint; }
-    if !root.main: Text { x: root.side; y: 8px; text: root.r.label; font-size: 26px; font-weight: 700; color: root.r.tint; }
+    // a long name starts further left rather than run over the tile's edge
+    if !root.main: Text { x: min(root.side, root.width - self.width - 4px); y: 8px; text: root.r.label; font-size: 26px; font-weight: 700; color: root.r.tint; }
     Small { x: root.side; y: root.main ? 58px : 38px; text: root.r.unit; }
     Small { x: root.side; y: root.main ? 110px : 68px; color: root.r.age != "" ? Ink.text : Ink.second;
         text: root.r.age != "" ? root.r.age : root.r.status == "questionable" ? "?" : root.r.limits; }
@@ -58,7 +61,10 @@ export component Monitor inherits Window {
     in property <bool> ai-on: true; in property <bool> ai-here; in property <string> ai-text; in property <string> ai-model; in property <string> highlight;
     in property <string> proposal; in property <int> battery: -1; in property <string> battery-text; in property <int> wifi-bars: -1; in property <string> wifi-text; in property <string> notice;
     in property <string> trace;
-    in property <bool> pairing; in property <string> pair-phase; in property <string> pair-sensor; callback pair-near(); in property <image> pair-picture; in property <bool> pair-seen;
+    in property <[Neighbour]> around; in property <string> around-more; in-out property <bool> around-open; in-out property <int> around-since;
+    // all sensors to another hub: how many there are to give, and the one that was touched
+    in property <int> give-count; in-out property <string> give-to; in-out property <string> give-name; in-out property <string> beside; callback give(string);
+    in property <bool> pairing; in property <string> pair-phase; in property <string> pair-sensor; callback pair-near(); in property <string> pair-hub; in property <int> pair-done; in property <int> pair-all; in property <image> pair-picture; in property <bool> pair-seen;
     in property <string> update-phase; in property <string> update-version; in property <string> update-notes; in property <string> update-blocked; in property <int> update-percent; callback update(bool);
     callback pair(bool); callback unpair;
     callback acknowledge; callback audio; callback next-scenario; callback ai-switch(bool); callback dismiss; callback decide(bool);
@@ -70,25 +76,27 @@ export component Monitor inherits Window {
         TouchArea { clicked => { root.next-scenario(); } }
     }
     Small { x: 10px; y: 70px; text: "DEMO-0001"; color: Ink.text; }
-    Small { x: 168px; y: 70px; width: 157px; overflow: elide; text: root.scenario; }
+    Small { x: 171px; y: 70px; width: 154px; overflow: elide; text: root.scenario; }
     // an agent that is connected is visible; touching the row switches agents off and on (AI-17)
     // bright: connected; dim: allowed, nobody there; struck through: switched off
     Small { x: 326px; y: 70px; text: "AI"; color: root.ai-on && root.ai-here ? #a99be8 : #8a7b69; }
     if !root.ai-on: Rectangle { x: 322px; y: 85px; width: 34px; height: 3px; background: Ink.text; }
-    TouchArea { x: 160px; y: 72px; width: 320px; height: 56px; clicked => { root.ai-switch(!root.ai-on); } }
+    TouchArea { x: 320px; y: 72px; width: 160px; height: 56px; clicked => { root.ai-switch(!root.ai-on); } }
+    // how the radios do: what else there is around
+    TouchArea { x: 0; y: 72px; width: 320px; height: 56px; clicked => { root.around-open = !root.around-open; } }
     Small { x: 376px; y: 70px; text: root.clock; color: Ink.text; }
     Rectangle { x: 456px; y: 79px; width: 14px; height: 14px; border-radius: 7px; background: root.beat && root.hub-ok ? Ink.text : #5a4e42; }
     // second status row
     if root.wifi-bars >= 0: Rectangle { x: 10px; y: 98px; width: 220px; height: 30px;
         for i in 4: Rectangle { x: i * 9px; y: 25px - self.height; width: 6px; height: 6px + i * 4px; background: i < root.wifi-bars ? Ink.second : #5a4e42; }
-        Small { x: 46px; y: 0; text: root.wifi-text; color: root.wifi-bars == 0 ? Ink.text : Ink.second; } }
+        Small { x: 39px; y: 0; text: root.wifi-text; color: root.wifi-bars == 0 ? Ink.text : Ink.second; } }
     // battery: no alarm colours; at 15 % and under the outline and text brighten
-    if root.battery >= 0: Rectangle { x: 220px; y: 98px; width: 258px; height: 30px;
+    if root.battery >= 0: Rectangle { x: 181px; y: 98px; width: 299px; height: 30px;
         property <color> ink: root.battery <= 15 ? Ink.text : Ink.second;
         Rectangle { x: 0; y: 7px; width: 36px; height: 18px; border-width: 2px; border-color: parent.ink; border-radius: 3px;
             Rectangle { x: 4px; y: 4px; width: 28px * root.battery / 100; height: 10px; background: parent.border-color; } }
         Rectangle { x: 36px; y: 12px; width: 3px; height: 8px; background: parent.ink; }
-        Small { x: 46px; y: 0; text: root.battery-text; color: parent.ink; } }
+        Small { x: 40px; y: 0; text: root.battery-text; color: parent.ink; } }
 
     // alarm area: filled red, yellow and cyan are used nowhere else (COL-08)
     property <bool> alarm: root.alarm-id != 0;
@@ -161,6 +169,31 @@ export component Monitor inherits Window {
             t := TouchArea { clicked => { root.decide(yes); } } }
     }
 
+    // Who is around, from advertisements: over the measurements, never over the alarm area or the buttons. It closes by itself.
+    if root.around-open && !root.pairing: Rectangle { x: 4px; y: 228px; width: 472px; height: 420px; background: #33291f; border-color: Ink.text; border-width: 3px; border-radius: 8px; clip: true;
+        TouchArea { clicked => { root.around-open = false; root.give-to = ""; } }
+        if root.give-to == "": Text { x: 12px; y: 6px; text: Tr.fi ? "Lähistöllä" : "Around here"; font-size: 33px; font-weight: 700; color: Ink.text; }
+        if root.give-to == "": Small { x: 260px; y: 12px; width: 200px; horizontal-alignment: TextHorizontalAlignment.right; text: root.around-more; }
+        if root.around.length == 0: Small { x: 12px; y: 170px; width: 448px; horizontal-alignment: center; wrap: word-wrap; text: Tr.fi ? "Antureita tai muita hubeja ei kuulu" : "No sensors or other hubs are heard"; }
+        for n[i] in root.give-to == "" ? root.around : []: Rectangle { x: 12px; y: 52px + i * 72px; width: 448px; height: 72px;
+            Rectangle { y: 0; height: 1px; background: #5a4e42; }
+            Text { x: 0; y: 3px; width: 210px; overflow: elide; text: n.title; font-size: 26px; font-weight: 700; color: n.bright ? Ink.text : Ink.second; }
+            Small { x: 212px; y: 3px; width: 236px; horizontal-alignment: TextHorizontalAlignment.right; text: n.how; }
+            Small { x: 0; y: 35px; width: n.takes ? 318px : 448px; overflow: elide; text: n.note; color: n.bright ? Ink.text : Ink.second; }
+            // the whole row is touched, the frame shows that it can be
+            if n.takes: Rectangle { x: 328px; y: 34px; width: 120px; height: 35px; border-radius: 8px; border-width: 2px; border-color: Ink.text; background: take.pressed ? #6b5d4d : #33291f;
+                Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Siirrä" : "Give"; font-size: 26px; font-weight: 700; color: Ink.text; } }
+            take := TouchArea { enabled: n.takes; clicked => { root.give-name = n.title; root.give-to = n.id; } } }
+        if root.give-to != "": Text { x: 8px; y: 20px; width: 456px; horizontal-alignment: center; font-size: 33px; font-weight: 700; color: Ink.text;
+            text: root.give-count == 1 ? (Tr.fi ? "Siirretäänkö anturi?" : "Give the sensor?") : (Tr.fi ? "Siirretäänkö " + root.give-count + " anturia?" : "Give " + root.give-count + " sensors?"); }
+        if root.give-to != "": Text { x: 8px; y: 76px; width: 456px; horizontal-alignment: center; overflow: elide; font-size: 40px; font-weight: 700; color: Ink.text; text: "→ " + root.give-name; }
+        if root.give-to != "": Small { x: 8px; y: 140px; width: 456px; horizontal-alignment: center; text: Tr.fi ? "Hälytykset siirtyvät mukana" : "Their alarms go with them"; }
+        if root.give-to != "": Rectangle { x: 0; y: 200px; width: 472px; height: 200px;
+            for yes in [true, false]: Rectangle { x: yes ? 12px : 242px; y: 0; width: 218px; height: 200px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: g.pressed ? #6b5d4d : #33291f;
+                Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Siirrä" : "Give") : (Tr.fi ? "Ei" : "No"); font-size: 40px; font-weight: 700; color: Ink.text; }
+                g := TouchArea { clicked => { if (yes && root.give-count > 0) { root.give(root.give-to); root.around-open = false; } root.give-to = ""; } } } }
+    }
+
     // Pairing: the camera's picture over the measurements, never over the alarm area or the buttons. Touching it closes it.
     if root.pairing: Rectangle { x: 4px; y: 228px; width: 472px; height: 420px; background: #33291f; border-color: Ink.text; border-width: 3px; border-radius: 8px; clip: true;
         if root.pair-seen && (root.pair-phase == "looking" || root.pair-phase == "other_code"): Image { x: 0; y: 0; width: 472px; height: 420px; source: root.pair-picture; }
@@ -170,6 +203,12 @@ export component Monitor inherits Window {
                 text: root.pair-phase == "near" ? (Tr.fi ? "Anturi " + root.pair-sensor + " on vieressä" : "Sensor " + root.pair-sensor + " is right here")
                     : root.pair-phase == "looking" ? (Tr.fi ? "Näytä anturin QR-koodi kameralle" : "Show the sensor's QR code to the camera")
                     : root.pair-phase == "other_code" ? (Tr.fi ? "Tämä ei ole anturin koodi" : "This is not a sensor's code")
+                    : root.pair-phase == "giving" ? (Tr.fi ? "Siirretään, " : "Going over, ") + root.pair-done + " / " + root.pair-all
+                    : root.pair-phase == "given" ? (root.pair-all == 1 ? (Tr.fi ? "✓ Anturi siirtyi" : "✓ The sensor went over") : (Tr.fi ? "✓ Kaikki " + root.pair-all + " anturia siirtyivät" : "✓ All " + root.pair-all + " sensors went over"))
+                    : root.pair-phase == "given_part" ? (Tr.fi ? "Siirtyi " + root.pair-done + " / " + root.pair-all + ". Muut ovat yhä tässä hubissa" : root.pair-done + " of " + root.pair-all + " went over. The rest are still here")
+                    : root.pair-phase == "connecting" && root.pair-hub != "" ? (Tr.fi ? "Anturi siirtyy tänne…" : "A sensor is coming here…")
+                    : root.pair-phase == "paired" && root.pair-hub != "" ? (Tr.fi ? "✓ Anturi on nyt tässä hubissa" : "✓ The sensor is here now")
+                    : root.pair-phase == "moved" && root.pair-hub != "" ? (Tr.fi ? "✓ Anturi siirtyi" : "✓ The sensor went over")
                     : root.pair-phase == "connecting" ? (Tr.fi ? "Anturi tunnistettu, yhdistetään…" : "Sensor known, connecting…")
                     : root.pair-phase == "paired" ? (Tr.fi ? "✓ Anturi paritettu" : "✓ Sensor paired")
                     : root.pair-phase == "moved" ? (Tr.fi ? "Anturi siirtyi toiseen laitteeseen" : "The sensor moved to another hub")
@@ -187,7 +226,13 @@ export component Monitor inherits Window {
             for yes in [true, false]: Rectangle { x: yes ? 12px : 242px; y: 0; width: 218px; height: 200px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: n.pressed ? #6b5d4d : #33291f;
                 Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: yes ? (Tr.fi ? "Yhdistä" : "Pair") : (Tr.fi ? "Ei" : "No"); font-size: 40px; font-weight: 700; color: Ink.text; }
                 n := TouchArea { clicked => { if (yes) { root.pair-near(); } else { root.pair(false); } } } } }
-        if root.source == "live" && root.pair-phase != "near": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
+        // where to, or where from
+        property <bool> leaves: root.pair-phase == "giving" || root.pair-phase == "given" || root.pair-phase == "given_part" || root.pair-phase == "moved";
+        if root.pair-hub != "" && (self.leaves || root.pair-phase == "connecting" || root.pair-phase == "paired"): Text { x: 8px; y: 120px; width: 456px; height: 60px; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            text: root.pair-phase == "connecting" || root.pair-phase == "paired" ? root.pair-hub + " →" : "→ " + root.pair-hub; font-size: 40px; font-weight: 700; color: Ink.text; }
+        if root.pair-phase == "giving": Rectangle { x: 60px; y: 210px; width: 352px; height: 26px; border-width: 3px; border-color: Ink.text; border-radius: 6px;
+            Rectangle { x: 6px; y: 6px; height: 14px; width: 340px * root.pair-done / max(1, root.pair-all); background: Ink.text; } }
+        if root.source == "live" && root.pair-phase != "near" && root.pair-hub == "": Rectangle { x: 131px; y: 12px; width: 210px; height: 80px; border-radius: 10px; border-width: 3px; border-color: Ink.text; background: off.pressed ? #6b5d4d : #33291f;
             Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Tr.fi ? "Irrota anturi" : "Let sensor go"; font-size: 26px; font-weight: 700; color: Ink.text; }
             off := TouchArea { clicked => { root.unpair(); } } }
     }

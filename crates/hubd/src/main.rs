@@ -34,11 +34,11 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 /// Older than this when it comes, a value is told to the views by itself: the state, once a second there, would miss it.
 const LATE_MS: u64 = 300;
 /// A file that nobody renews tells nothing: older than a minute is the same as none.
-fn battery(path: &str) -> Option<hub_ipc::Battery> {
-    let fresh = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()? < Duration::from_secs(60);
-    let b: hub_ipc::Battery = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    (fresh && b.percent <= 100).then_some(b)
+fn fresh_file<T: serde::de::DeserializeOwned>(path: &str, s: u64) -> Option<T> {
+    if std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()? >= Duration::from_secs(s) { return None; }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
+fn battery(path: &str) -> Option<hub_ipc::Battery> { fresh_file(path, 60).filter(|b: &hub_ipc::Battery| b.percent <= 100) }
 
 /// For the updater; whole or not at all.
 fn answer(d: &hub_ipc::UpdateDo) {
@@ -108,6 +108,7 @@ fn main() {
     let mut history = History { rows: VecDeque::new() };
     let (mut uis, mut agents, mut views): (Vec<Peer>, Vec<Peer>, Vec<Peer>) = (vec![], vec![], vec![]);
     let mut charge = battery(hub_ipc::BATTERY);
+    let (mut around, mut board, mut remote) = (Vec::<hub_ipc::Around>::new(), hub_ipc::Board::new(), vec![]);
     let radio = wifi::Watch::start();
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
     let mut told = None;
@@ -208,6 +209,9 @@ fn main() {
         if engine.reminder_due(prev, now) { speaker.remind(); }
         if now / 1_000 > prev / 1_000 {
             charge = battery(hub_ipc::BATTERY);
+            around = fresh_file(hub_ipc::AROUND, 10).unwrap_or_default();
+            board = fresh_file(hub_ipc::BOARD, 60).unwrap_or_default();
+            remote = { use hub_ipc::RemoteWhat::*; if std::path::Path::new(hub_ipc::REMOTE).exists() { vec![Pair, Release, Camera, Close, Show, Update, Restart, Log] } else { vec![] } };
             if history.rows.len() == 3_600 { history.rows.pop_front(); }
             history.rows.push_back(f.all().map(|p| match engine.shown(p, now) { Shown::Value(v) | Shown::Questionable(v) => Some(v), _ => None }).collect());
         }
@@ -217,7 +221,7 @@ fn main() {
         if faults != told { told = faults; changed = true; }
         if changed || now - sent >= 250 {
             sent = now;
-            let m = FromHub::State(hub::state(&engine, &f, &mut feed, now, epoch, State { hub_version: env!("CARGO_PKG_VERSION").into(), agent: desk.view.clone(), battery: charge.clone(), wifi: radio.now(), notice: notice(hub_ipc::NOTICE), update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..Default::default() }));
+            let m = FromHub::State(hub::state(&engine, &f, &mut feed, now, epoch, State { hub_version: env!("CARGO_PKG_VERSION").into(), agent: desk.view.clone(), battery: charge.clone(), around: around.clone(), board: board.clone(), remote: remote.clone(), wifi: radio.now(), notice: notice(hub_ipc::NOTICE), update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..Default::default() }));
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));
             if desk.view.enabled { agents.iter_mut().for_each(|p| p.send(&m)); }
         }
@@ -240,7 +244,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("battery-{}.json", std::process::id())); let f = p.to_str().unwrap();
         assert_eq!(super::battery(f), None);
         std::fs::write(f, r#"{"percent":84,"charging":false,"minutes_left":408}"#).unwrap();
-        assert_eq!(super::battery(f), Some(hub_ipc::Battery { percent: 84, charging: false, minutes_left: Some(408) }));
+        assert_eq!(super::battery(f), Some(hub_ipc::Battery { percent: 84, charging: false, minutes_left: Some(408), minutes_full: None }));
         std::fs::File::options().write(true).open(f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(61)).unwrap();
         assert_eq!(super::battery(f), None);
         for bad in ["", r#"{"percent":101,"charging":false}"#, r#"{"percent":-1,"charging":false}"#] { std::fs::write(f, bad).unwrap(); assert_eq!(super::battery(f), None); }

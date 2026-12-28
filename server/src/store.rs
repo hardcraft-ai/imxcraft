@@ -5,7 +5,9 @@
 //! names of its own. `wave`: about a second of samples a row, from real sensors only: the simulator's can be computed again.
 //! `event`: connections, alarms, changes of source. Every row tells whether it was simulated.
 //! `tag`: which sensor an NFC tag stands for. `tag` is a digest and `sealed` the label, both made with a key that only the hubs have.
-use hub_ipc::{FromHub, State};
+//! `firmware`: which program each sensor and radio board has run and when, one row for each change and each try; `firmware_now` is the
+//! last that each of them ran.
+use hub_ipc::{Firmware, FirmwarePhase, FromHub, State};
 use serde_json::{Value as Json, json};
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration};
 use tokio_postgres::{Client, Config};
@@ -15,6 +17,9 @@ CREATE TABLE IF NOT EXISTS value (at timestamptz NOT NULL, board text NOT NULL, 
 CREATE TABLE IF NOT EXISTS wave (at timestamptz NOT NULL, board text NOT NULL, kind text NOT NULL, period_us int NOT NULL, samples smallint[] NOT NULL, source text NOT NULL);
 CREATE TABLE IF NOT EXISTS tag (tag text PRIMARY KEY, sensor text NOT NULL, sealed text NOT NULL, board text NOT NULL, at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS event (at timestamptz NOT NULL, board text NOT NULL, kind text NOT NULL, detail jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS firmware (at timestamptz NOT NULL, board text NOT NULL, sensor text NOT NULL, target text NOT NULL, version text NOT NULL, what text NOT NULL, tried text);
+CREATE INDEX IF NOT EXISTS firmware_sensor ON firmware (sensor, at DESC);
+CREATE OR REPLACE VIEW firmware_now AS SELECT DISTINCT ON (sensor) sensor, target, version, board, at AS since, what FROM firmware ORDER BY sensor, at DESC;
 SELECT create_hypertable('value', by_range('at', INTERVAL '7 days'), if_not_exists => TRUE);
 SELECT create_hypertable('wave', by_range('at', INTERVAL '1 day'), if_not_exists => TRUE);
 CREATE INDEX IF NOT EXISTS value_board ON value (board, name, at DESC);
@@ -29,6 +34,7 @@ pub enum Row {
     Value { at: i64, board: Arc<str>, name: String, value: Option<f32>, status: String, source: String },
     Wave { at: i64, board: Arc<str>, kind: String, period_us: i32, samples: Vec<i16>, source: String },
     Event { at: i64, board: Arc<str>, kind: String, detail: Json },
+    Firmware { at: i64, board: Arc<str>, sensor: String, target: String, version: String, what: &'static str, tried: Option<String> },
 }
 #[derive(Clone)]
 pub struct Store { queue: Arc<Mutex<VecDeque<Row>>>, reader: Arc<tokio::sync::RwLock<Option<Arc<Client>>>>, up: Arc<AtomicBool> }
@@ -116,22 +122,41 @@ async fn insert(c: &Client, rows: &[Row]) -> Result<(), tokio_postgres::Error> {
     let v = c.prepare(&format!("INSERT INTO value VALUES ({t}, $2, $3, $4, $5, $6)")).await?;
     let w = c.prepare(&format!("INSERT INTO wave VALUES ({t}, $2, $3, $4, $5, $6)")).await?;
     let e = c.prepare(&format!("INSERT INTO event VALUES ({t}, $2, $3, $4)")).await?;
+    let f = c.prepare(&format!("INSERT INTO firmware VALUES ({t}, $2, $3, $4, $5, $6, $7)")).await?;
     // sent one behind another without waiting for the answers in between
     let r = futures_util::future::try_join_all(rows.iter().map(|r| async { match r {
         Row::Value { at, board, name, value, status, source } => c.execute(&v, &[&(*at as f64), &&**board, name, value, status, source]).await,
         Row::Wave { at, board, kind, period_us, samples, source } => c.execute(&w, &[&(*at as f64), &&**board, kind, period_us, samples, source]).await,
         Row::Event { at, board, kind, detail } => c.execute(&e, &[&(*at as f64), &&**board, kind, detail]).await,
+        Row::Firmware { at, board, sensor, target, version, what, tried } => c.execute(&f, &[&(*at as f64), &&**board, sensor, target, version, what, tried]).await,
     } })).await;
     match r { Ok(_) => c.batch_execute("COMMIT").await, Err(e) => { let _ = c.batch_execute("ROLLBACK").await; Err(e) } }
 }
 
 struct Piece { at_ms: u64, period_us: u32, seq: u32, samples: Vec<i16> }
+/// What a sensor nearby tells of itself: now, since when (the hub's clock), and what was last kept of it.
+type Mine = (hub_ipc::Usage, Option<String>);
+struct Told { now: Mine, since: u64, kept: Option<Mine> }
 /// What one connection of a board has told, turned into rows.
-pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, hub_ipc::Alert>, sensors: HashMap<String, &'static str>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
+pub struct Book { store: Option<Store>, board: Arc<str>, offset: Option<i64>, second: u64, source: String, alerts: HashMap<u16, hub_ipc::Alert>, sensors: HashMap<String, &'static str>, around: HashMap<String, Told>, rtt: Option<f32>, pieces: HashMap<String, Piece> }
 impl Book {
-    pub fn new(store: Option<Store>, board: String) -> Book { Book { store, board: board.into(), offset: None, second: u64::MAX, source: String::new(), alerts: HashMap::new(), sensors: HashMap::new(), rtt: None, pieces: HashMap::new() } }
+    pub fn new(store: Option<Store>, board: String) -> Book { Book { store, board: board.into(), offset: None, second: u64::MAX, source: String::new(), alerts: HashMap::new(), sensors: HashMap::new(), around: HashMap::new(), rtt: None, pieces: HashMap::new() } }
     fn put(&self, r: Row) { if let Some(s) = &self.store { s.put(r); } }
     pub fn event(&self, kind: &str, detail: Json) { self.put(Row::Event { at: crate::wall_ms(), board: self.board.clone(), kind: kind.into(), detail }); }
+    /// `before`: what was known of the same sensor. A row for a version that is new here, and for a try that did not come off.
+    pub fn program(&self, before: Option<Firmware>, now: Firmware) {
+        let Firmware::FirmwareIs { sensor, target, version, phase, next, .. } = now else { return };
+        let (old, was) = match before { Some(Firmware::FirmwareIs { version, phase, next, .. }) => (Some((version, next)), Some(phase)), _ => (None, None) };
+        let (what, tried) = match phase {
+            FirmwarePhase::Runs if old.as_ref().is_some_and(|o| o.0 == version) => return,
+            FirmwarePhase::Runs if was == Some(FirmwarePhase::Starting) => ("changed", None),
+            FirmwarePhase::Runs => ("seen", None),
+            FirmwarePhase::Back => ("went back", next.or(old.and_then(|o| o.1))), FirmwarePhase::Failed => ("not changed", next),
+            _ => return,
+        };
+        if what != "seen" { self.event("firmware", json!({ "sensor": sensor, "target": target, "version": version, "what": what, "tried": tried })); }
+        self.put(Row::Firmware { at: crate::wall_ms(), board: self.board.clone(), sensor, target, version, what, tried });
+    }
     pub fn rtt(&mut self, ms: f32) { self.rtt = Some(ms); }
     /// Our clock at a moment of the hub's.
     fn wall(&self, hub_ms: u64) -> i64 { hub_ms as i64 + self.offset.unwrap_or_default() }
@@ -166,6 +191,16 @@ impl Book {
             let how = if x.given_up { "given up" } else if x.link { "up" } else { "down" };
             if self.sensors.insert(x.id.clone(), how) != Some(how) { self.event("sensor", json!({ "id": x.id, "link": how })); }
         }
+        // what the sensors around tell, also those that are not here: whose each is, and when one was lost.
+        // Only what has stayed for three seconds is kept: a start or a move passes through states nobody asks about
+        for x in s.around.iter().filter(|x| x.sensor && x.heard_s < 5) {
+            let Some(usage) = x.usage else { continue };
+            let now = (usage, x.hub.clone());
+            if self.around.len() > 200 { self.around.clear(); }
+            let t = self.around.entry(x.id.clone()).or_insert_with(|| Told { now: now.clone(), since: s.now_ms, kept: None });
+            if t.now != now { t.now = now.clone(); t.since = s.now_ms; }
+            if t.kept.as_ref() != Some(&now) && s.now_ms.saturating_sub(t.since) >= 3_000 { t.kept = Some(now); self.event("around", json!({ "id": x.id, "usage": usage, "hub": x.hub_name.as_ref().or(x.hub.as_ref()), "since_s": x.since_s, "dbm": x.dbm })); }
+        }
         let mut gone = std::mem::take(&mut self.alerts);
         for a in &s.alerts {
             if gone.remove(&a.id).is_none_or(|o| o.phase != a.phase) { self.event("alarm", json!({ "id": a.id, "text": a.text, "priority": a.priority, "phase": a.phase, "source": s.source })); }
@@ -184,6 +219,8 @@ impl Book {
             put(&format!("BT {}", x.id), x.dbm.map(|d| d as f32), if x.link { "valid" } else { "off" }, "board");
             if x.link { put(&format!("BT_LOSS {}", x.id), Some(100.0 * x.lost as f32 / x.sent.max(1) as f32), "valid", "board"); }
         }
+        for (n, v) in s.board.iter().filter(|(n, v)| v.is_finite() && n.len() <= 40).take(60) { put(n, Some(*v), "valid", "board"); }
+        for x in s.around.iter().filter(|x| x.heard_s < 5) { put(&format!("ADV {}", x.id), Some(x.dbm as f32), "valid", "board"); }
         if let Some(r) = self.rtt { put("RTT", Some(r), "valid", "board"); }
     }
 }
@@ -204,6 +241,17 @@ mod tests {
         let battery = r.iter().filter(|r| matches!(r, Row::Value { name, source, .. } if name == "BATTERY" && source == "board")).count();
         assert_eq!((lux, battery, r.iter().any(|r| matches!(r, Row::Value { name, .. } if name == "AIR"))), (2, 1, false));
     }
+    #[test] fn whose_a_sensor_is_is_kept_when_it_has_settled() {
+        let (st, mut b) = book();
+        let mut at = |ms: u64, usage: &str, hub: &str| {
+            let FromHub::State(mut s) = state(ms, "live") else { panic!() };
+            s.around = serde_json::from_str(&format!(r#"[{{"sensor":true,"id":"A1","name":"","dbm":-50,"distance":"near","heard_s":0,"mine":false,"usage":"{usage}","hub":{hub}}}]"#)).unwrap();
+            b.take(FromHub::State(s));
+            rows(&st).into_iter().filter_map(|r| match r { Row::Event { kind, detail, .. } if kind == "around" => Some(detail["usage"].as_str().unwrap().to_string()), _ => None }).collect::<Vec<_>>()
+        };
+        assert!(at(10_000, "free", "null").is_empty() && at(11_000, "in_use", "null").is_empty() && at(12_000, "in_use", r#""AB""#).is_empty() && at(14_900, "in_use", r#""AB""#).is_empty());
+        assert_eq!((at(15_000, "in_use", r#""AB""#), at(16_000, "in_use", r#""AB""#), at(17_000, "lost", r#""AB""#), at(20_000, "lost", r#""AB""#)), (vec!["in_use".into()], vec![], vec![], vec!["lost".to_string()]));
+    }
     #[test] fn a_late_value_is_kept_at_its_own_time() {
         let (s, mut b) = book();
         let late = || FromHub::Past { name: "LUX".into(), at_ms: 8_500, value: Some(1.0), status: "valid".into() };
@@ -219,6 +267,18 @@ mod tests {
         drop(b);
         let n: Vec<usize> = rows(&s).iter().filter_map(|r| if let Row::Wave { samples, .. } = r { Some(samples.len()) } else { None }).collect();
         assert_eq!(n, [50, 25, 15]);
+    }
+    #[test] fn each_change_of_a_program_is_a_row_and_nothing_else_is() {
+        let (s, b) = book();
+        let is = |v: &str, phase, next: Option<&str>| Firmware::FirmwareIs { sensor: "S".into(), target: "board".into(), version: v.into(), phase, next: next.map(Into::into), percent: 0 };
+        use FirmwarePhase::*;
+        let all = [is("1.0", Runs, None), is("1.0", Runs, None), is("1.0", Fetching, Some("1.1")), is("1.0", Sending, Some("1.1")), is("1.0", Starting, Some("1.1")), is("1.1", Runs, None),
+            is("1.1", Starting, Some("1.2")), is("1.1", Starting, Some("1.1")), is("1.1", Back, Some("1.2")), is("1.1", Failed, Some("9"))];
+        let mut before = None;
+        for m in all { b.program(before.replace(m.clone()), m); }
+        let r: Vec<_> = rows(&s).into_iter().filter_map(|r| if let Row::Firmware { version, what, tried, .. } = r { Some((version, what, tried)) } else { None }).collect();
+        let t = |v: &str, w, x: Option<&str>| (v.to_string(), w, x.map(str::to_string));
+        assert_eq!(r, [t("1.0", "seen", None), t("1.1", "changed", None), t("1.1", "went back", Some("1.2")), t("1.1", "not changed", Some("9"))]);
     }
     #[test] fn the_oldest_go_when_the_database_stays_away() {
         let (s, b) = book();

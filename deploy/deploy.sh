@@ -22,7 +22,7 @@ systemctl stop imxcraft-update monitor-ui sensor-link hub-link hubd 2>/dev/null 
 # the programs live in /opt/imxcraft/releases, one directory for each version; /usr/local/bin leads to the one in use
 install -D -m 755 imxcraft-update /usr/local/sbin/imxcraft-update
 chmod 755 hubd monitor-ui mcpd sensor-link hub-link
-imxcraft-update local "'"$(git describe --always --dirty 2>/dev/null || echo local)"'" hubd monitor-ui mcpd sensor-link hub-link
+imxcraft-update local --number "'"$(git rev-list --count HEAD 2>/dev/null || echo 0)"'" "'"$(git describe --always --dirty 2>/dev/null || echo local)"'" hubd monitor-ui mcpd sensor-link hub-link
 for p in hubd monitor-ui mcpd sensor-link hub-link; do ln -sfn /opt/imxcraft/current/bin/$p /usr/local/bin/$p; done
 rm -f hubd monitor-ui mcpd sensor-link hub-link imxcraft-update hubctl.py hubd.service monitor-ui.service sensor-link.service hub-link.service imxcraft-update.service
 if [ -f profile.json ]; then hubd=/usr/local/bin/hubd; $hubd --check profile.json; install -D -m 644 profile.json /etc/imxcraft/profile.json; rm profile.json; fi

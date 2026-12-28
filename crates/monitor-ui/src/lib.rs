@@ -45,7 +45,7 @@ impl Trace {
     }
 }
 /// What must not stay on the screen when the hub is silent.
-pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.update = last.update.take().filter(|u| u.phase.busy()); last.agent.text = None; last.agent.proposal = None; }
+pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.around.clear(); last.update = last.update.take().filter(|u| u.phase.busy()); last.agent.text = None; last.agent.proposal = None; }
 pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
 
 /// What stands at a place of the screen.
@@ -66,9 +66,14 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
 }
 /// Puts the pairing view on the screen; `picture` gives the camera's newest, [`hub_ipc::PREVIEW_W`] x [`hub_ipc::PREVIEW_H`] RGB.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl FnOnce() -> Option<Vec<u8>>) {
+    // a question of its own, in the window of those around
+    if p.open && p.phase == PairPhase::Beside { if ui.get_beside() != p.sensor.as_str() { ui.set_beside(p.sensor.as_str().into()); ui.set_give_name(p.hub.as_str().into()); ui.set_give_to(p.sensor.as_str().into()); ui.set_around_since(0); ui.set_around_open(true); } ui.set_pairing(false); return; }
+    ui.set_beside("".into());
     ui.set_pairing(p.open);
+    if p.open { ui.set_around_open(false); }
     ui.set_pair_sensor(p.sensor.as_str().into());
-    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating" }.into());
+    ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating", PairPhase::Giving => "giving", PairPhase::Given => "given", PairPhase::GivenPart => "given_part", PairPhase::Beside => "" }.into());
+    ui.set_pair_hub(p.hub.as_str().into()); ui.set_pair_done(p.done as i32); ui.set_pair_all(p.all as i32);
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -82,8 +87,65 @@ pub fn ai_text(on: bool, fi: bool) -> &'static str {
     match (on, fi) { (true, true) => "Tekoäly sallittu", (false, true) => "Tekoäly pois päältä", (true, false) => "AI allowed", (false, false) => "AI switched off" }
 }
 fn battery_text(b: &hub_ipc::Battery, fi: bool) -> String {
-    let left = match b.minutes_left { _ if b.charging => if fi { "lataa" } else { "charging" }.into(), None => String::new(), Some(m) if m < 120 => format!("~{} min", m / 5 * 5), Some(m) => format!("~{} h", m / 60) };
+    let left = match b.minutes_left {
+        _ if b.charging && b.percent >= 100 => if fi { "täynnä" } else { "full" }.into(),
+        // a while longer than told is worse than shorter: rounded up
+        _ if b.charging => match b.minutes_full {
+            None => if fi { "lataa" } else { "charging" }.into(),
+            Some(m) if m <= 55 => format!("{} ~{} min", if fi { "lataa" } else { "full" }, m.div_ceil(5) * 5),
+            Some(m) => { let h = format!("{:.1}", m.div_ceil(30) as f32 / 2.0); let h = h.strip_suffix(".0").unwrap_or(&h); if fi { format!("lataa ~{} h", h.replace('.', ",")) } else { format!("full ~{h} h") } }
+        },
+        None => String::new(), Some(m) if m < 120 => format!("~{} min", m / 5 * 5), Some(m) => format!("~{} h", m / 60) };
     format!("{} % {left}", b.percent)
+}
+
+/// How long, in one unit.
+fn span(s: u32, fi: bool) -> String { match s { s if s < 60 => format!("{s} s"), s if s < 3_600 => format!("{} min", s / 60), s if s < 172_800 => format!("{} h", s / 3_600), s => format!("{} {}", s / 86_400, if fi { "pv" } else { "d" }) } }
+/// One that has been silent this long says so.
+const SILENT_S: u32 = 15;
+/// How many fit the list.
+const ROWS: usize = 5;
+/// One sensor or hub of those around.
+fn neighbour(a: &hub_ipc::Around, give: usize, fi: bool) -> Neighbour {
+    use hub_ipc::{Distance as D, Usage as U};
+    let w = |f: &'static str, e: &'static str| if fi { f } else { e };
+    let how = if a.heard_s >= SILENT_S { format!("{} {}", w("ei kuulu", "silent"), span(a.heard_s, fi)) } else {
+        format!("{} –{} dBm", match a.distance { D::Here => w("vieressä", "here"), D::Near => w("lähellä", "near"), D::Room => w("huone", "room"), D::Far => w("kaukana", "far") }, a.dbm.abs()) };
+    let note = if a.sensor {
+        let hub = a.hub_name.clone().or_else(|| a.hub.as_ref().map(|h| format!("hub {h}"))).unwrap_or_else(|| w("hubi", "a hub").into());
+        let t = a.since_s.map(|s| span(s, fi)).unwrap_or_default();
+        match a.usage {
+            None => if a.mine { w("tässä hubissa", "paired here") } else { w("ei kerro tilaansa", "does not tell") }.into(),
+            Some(U::Free) => w("vapaa", "free").into(),
+            Some(U::InUse) => { let q = match a.hub_dbm { None => String::new(), Some(d) => format!(", {}", match d { d if d >= -75 => w("hyvä yhteys", "good link"), d if d >= -88 => w("heikko yhteys", "weak link"), _ => w("katkeamassa", "nearly lost") }) }; format!("{hub}{q}, {t}") }
+            Some(U::Lost) => if fi { format!("katkesi {t} sitten: {hub}") } else { format!("lost {t} ago: {hub}") },
+            Some(U::LetGo) => format!("{} {t}, {} {hub}", w("vapaa", "free"), w("oli", "was")),
+        }
+    } else {
+        let n = a.sensors.unwrap_or(0);
+        let s = match n { 0 => w("ei antureita", "no sensors").into(), 1 => w("1 anturi", "1 sensor").into(), n => format!("{n} {}", w("anturia", "sensors")) };
+        // who has the sensors begins
+        if give == 0 && n > 0 && a.heard_s < SILENT_S { format!("{s}, {}", w("siirto alkaa sieltä", "give from there")) } else { match a.battery { Some(b) => format!("{s}, {} {b} %", w("akku", "battery")), None => s } }
+    };
+    let title = if a.sensor { format!("{} {}", w("Anturi", "Sensor"), &a.id[a.id.len().saturating_sub(4)..]) } else if a.name.is_empty() { format!("hub {}", a.id) } else { a.name.clone() };
+    Neighbour { title: title.into(), how: how.into(), note: note.into(), bright: a.sensor && a.heard_s < SILENT_S, id: a.id.as_str().into(), takes: !a.sensor && give > 0 && a.heard_s < SILENT_S }
+}
+/// `give`: how many sensors are here to give to another hub.
+fn show_around(ui: &Monitor, all: &[hub_ipc::Around], give: usize, mono: u64, fi: bool) {
+    use slint::Model;
+    ui.set_give_count(give as i32);
+    if !ui.get_around_open() { ui.set_around_since(0); ui.set_give_to("".into()); return; }
+    // the measurements are covered: not for long
+    let s = (mono / 1_000) as i32 + 1;
+    if ui.get_around_since() == 0 { ui.set_around_since(s); }
+    if s - ui.get_around_since() >= 30 { ui.set_around_open(false); return; }
+    // when there is something to give, those who can take it first
+    let mut all: Vec<_> = all.iter().collect();
+    if give > 0 { all.sort_by_key(|a| a.sensor); }
+    let rows: Vec<Neighbour> = all.iter().take(ROWS).map(|a| neighbour(a, give, fi)).collect();
+    // a list that is the same is not drawn again
+    if !ui.get_around().iter().eq(rows.iter().cloned()) { ui.set_around(std::rc::Rc::new(slint::VecModel::from(rows)).into()); }
+    ui.set_around_more(if all.len() > ROWS { format!("+{} {}", all.len() - ROWS, if fi { "muuta" } else { "more" }) } else { String::new() }.into());
 }
 
 /// Bars 0..4; the number beside them is the measurement.
@@ -107,7 +169,7 @@ fn sensors_text(all: &[hub_ipc::Sensor], fi: bool) -> Option<String> {
         [] => return None,
         [hub_ipc::Sensor { given_up: true, .. }] => if fi { "BT irrotettu" } else { "BT let go" }.into(),
         [hub_ipc::Sensor { link: false, .. }] => if fi { "BT etsii" } else { "BT search" }.into(),
-        [s] => s.dbm.map_or("BT".into(), |d| format!("BT –{} dBm", d.abs())),
+        [s] => s.dbm.map_or("BT".into(), |d| format!("BT –{}", d.abs())),
         _ => format!("BT {}/{}", all.iter().filter(|s| s.link).count(), all.len()),
     })
 }
@@ -135,6 +197,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
     }
     ui.set_battery(last.battery.as_ref().map_or(-1, |b| b.percent as i32)); ui.set_battery_text(last.battery.as_ref().map(|b| battery_text(b, fi)).unwrap_or_default().into());
     let (bars, text) = last.wifi.as_ref().map_or((-1, String::new()), |w| wifi_view(w, fi)); ui.set_wifi_bars(bars); ui.set_wifi_text(text.into());
+    show_around(ui, &last.around, last.sensors.iter().filter(|s| s.link).count(), mono, fi);
     ui.set_notice(last.notice.as_deref().unwrap_or("").into());
     let u = last.update.as_ref();
     ui.set_update_phase(u.map_or("", |u| match u.phase { UpdatePhase::Available => "available", UpdatePhase::Installing => "installing", UpdatePhase::Trial => "trial", UpdatePhase::Done => "done", UpdatePhase::RolledBack => "rolled_back" }).into());
@@ -163,15 +226,43 @@ mod tests {
     #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
         for (p, colour) in ALARM {
             let s = State { source: "live".into(), ..state(Some((p, "active")), AgentView::default()) };
-            let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, sensor: "6D08".into(), ..Default::default() }, &mut 0, || None); screen.draw_ui(); screen };
+            let draw = |phase| { let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.show().unwrap(); show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: phase != PairPhase::Closed, phase, sensor: "4455".into(), ..Default::default() }, &mut 0, || None); screen.draw_ui(); screen };
             let plain = draw(PairPhase::Closed);
-            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved, PairPhase::Near, PairPhase::Updating] {
+            for phase in [PairPhase::Looking, PairPhase::OtherCode, PairPhase::Connecting, PairPhase::Paired, PairPhase::Refused, PairPhase::NotFound, PairPhase::NoCamera, PairPhase::TagTied, PairPhase::TagUnknown, PairPhase::TagChanges, PairPhase::Already, PairPhase::Moved, PairPhase::Near, PairPhase::Updating, PairPhase::Giving, PairPhase::Given, PairPhase::GivenPart] {
                 let q = draw(phase);
                 assert!(q.ram[..227 * 480] == plain.ram[..227 * 480] && q.ram[649 * 480..] == plain.ram[649 * 480..] && q.ram != plain.ram, "{phase:?}");
                 assert_eq!(count(&q, colour, 226..800), 0);
                 if phase == PairPhase::Near && let Ok(p) = std::env::var("PICTURES") { q.save_ppm(&format!("{p}/near.ppm")).unwrap(); }
             }
         }
+    }
+    #[test] fn sensors_are_given_to_a_hub_that_is_heard_after_a_question() {
+        use hub_ipc::{Around, Sensor};
+        let hub = |id: &str, name: &str, heard_s| Around { id: id.into(), name: name.into(), dbm: -50, sensors: Some(1), battery: Some(60), heard_s, ..Default::default() };
+        let mut st = State { source: "live".into(), sensors: ["4455", "7788"].map(|i| Sensor { id: i.into(), link: true, ..Default::default() }).into(), around: vec![Around { sensor: true, id: "C01122334455".into(), dbm: -40, mine: true, ..Default::default() }, hub("0A1B2C", "HUB-3", 1), hub("0A0B0C", "gone", 60)], ..state(Some(("medium", "active")), AgentView::default()) };
+        let (mut screen, ui, asked) = (Screen::memory(480, 800), Monitor::new().unwrap(), std::rc::Rc::new(std::cell::RefCell::new(vec![])));
+        let a = asked.clone(); ui.on_give(move |to| a.borrow_mut().push(to.to_string()));
+        ui.show().unwrap(); ui.set_around_open(true);
+        let draw = |screen: &mut Screen, st: &State, name: &str| { show(&ui, st, 1_000, (12, 0), true); screen.draw_ui(); if let Ok(d) = std::env::var("PICTURES") && !name.is_empty() { screen.save_ppm(&format!("{d}/{name}.ppm")).unwrap(); } screen.ram.clone() };
+        let touch = |screen: &mut Screen, x: f32, y: f32| { screen.dispatch(panel::Touch::Down(x, y)); screen.dispatch(panel::Touch::Up(x, y)); };
+        let list = draw(&mut screen, &st, "give-list");
+        // the one that has gone silent takes nothing; the one that is heard is first
+        touch(&mut screen, 240.0, 228.0 + 52.0 + 72.0 + 30.0); assert!(ui.get_give_to().is_empty() && !ui.get_around_open());
+        ui.set_around_open(true); draw(&mut screen, &st, "");
+        touch(&mut screen, 240.0, 228.0 + 52.0 + 30.0); assert_eq!((ui.get_give_to().as_str(), ui.get_give_name().as_str(), asked.borrow().len()), ("0A1B2C", "HUB-3", 0));
+        let ask = draw(&mut screen, &st, "give-ask");
+        assert!(ask != list && ask[..227 * 480] == list[..227 * 480] && ask[649 * 480..] == list[649 * 480..]);
+        touch(&mut screen, 350.0, 520.0); assert!(ui.get_give_to().is_empty() && ui.get_around_open() && asked.borrow().is_empty(), "no");
+        touch(&mut screen, 240.0, 310.0); draw(&mut screen, &st, ""); touch(&mut screen, 100.0, 520.0);
+        assert_eq!((asked.borrow().as_slice(), ui.get_around_open()), (&["0A1B2C".to_string()][..], false));
+        for (name, phase, done) in [("give-giving", PairPhase::Giving, 1), ("give-given", PairPhase::Given, 2), ("give-part", PairPhase::GivenPart, 1), ("give-comes", PairPhase::Connecting, 0), ("give-came", PairPhase::Paired, 0)] { show_pairing(&ui, &PairState { open: true, paired: true, phase, hub: "HUB-3".into(), done, all: 2, ..Default::default() }, &mut 0, || None); draw(&mut screen, &st, name); }
+        // two hubs held together: the same question at once, and once
+        let beside = PairState { open: true, paired: true, phase: PairPhase::Beside, hub: "HUB-3".into(), sensor: "0A1B2C".into(), ..Default::default() };
+        show_pairing(&ui, &beside, &mut 0, || None); assert_eq!(draw(&mut screen, &st, ""), ask);
+        touch(&mut screen, 350.0, 520.0); show_pairing(&ui, &beside, &mut 0, || None); assert!(ui.get_give_to().is_empty());
+        // nothing to give: nobody to choose
+        show_pairing(&ui, &PairState::default(), &mut 0, || None);
+        st.sensors.clear(); ui.set_around_open(true); draw(&mut screen, &st, ""); for y in [310.0, 382.0, 454.0] { touch(&mut screen, 100.0, y); assert_eq!(ui.get_give_to(), ""); ui.set_around_open(true); }
     }
     #[test] fn an_update_covers_only_the_trace_and_never_a_question() {
         use hub_ipc::Update;
@@ -203,13 +294,38 @@ mod tests {
         assert!(off.ram != idle.ram && idle.ram != here.ram && off.ram[128 * 480..] == here.ram[128 * 480..]);
         if let Ok(p) = std::env::var("PICTURES") { off.save_ppm(&format!("{p}/ai-off.ppm")).unwrap(); idle.save_ppm(&format!("{p}/ai-idle.ppm")).unwrap(); }
     }
+    #[test] fn who_is_around_covers_only_the_measurements_and_closes_by_itself() {
+        use hub_ipc::{Around, Battery, Distance as D, Usage as U};
+        let s = |id: &str, usage, distance, dbm, since, heard_s| Around { sensor: true, id: format!("C0112233{id}"), dbm, distance, heard_s, usage, hub: usage.map(|_| "0A1B2C".into()), hub_name: usage.map(|_| "HUB-3".into()), hub_dbm: Some(-61), since_s: Some(since), ..Default::default() };
+        let all = vec![Around { mine: true, ..s("4455", Some(U::InUse), D::Here, -34, 740, 0) }, s("7788", Some(U::Lost), D::Near, -58, 185, 1), s("0011", Some(U::LetGo), D::Room, -70, 7_300, 40), s("9A9A", None, D::Far, -91, 0, 3),
+            Around { id: "0A1B2C".into(), name: "HUB-3".into(), dbm: -48, distance: D::Near, sensors: Some(1), battery: Some(26), ..Default::default() }, Around { id: "0A0B0C".into(), name: "Telephone 1".into(), dbm: -55, ..Default::default() }];
+        for (p, colour) in ALARM { for fi in [true, false] { for list in [vec![], all.clone()] {
+            let st = State { around: list.clone(), battery: Some(Battery { percent: 100, charging: true, minutes_full: None, minutes_left: None }), wifi: Some(hub_ipc::Wifi { connected: true, dbm: Some(-101) }), ..state(Some((p, "active")), AgentView::default()) };
+            let mut screen = Screen::memory(480, 800); let ui = Monitor::new().unwrap(); ui.global::<Tr>().set_fi(fi); ui.show().unwrap();
+            let draw = |screen: &mut Screen, mono| { show(&ui, &st, mono, (12, 0), fi); screen.draw_ui(); screen.ram.clone() };
+            let plain = draw(&mut screen, 0);
+            ui.set_around_open(true);
+            let q = draw(&mut screen, 4_000);
+            assert!(q[..227 * 480] == plain[..227 * 480] && q[649 * 480..] == plain[649 * 480..] && q != plain);
+            assert_eq!(count(&screen, colour, 226..800), 0);
+            if p == "low" && !list.is_empty() && let Ok(d) = std::env::var("PICTURES") { screen.save_ppm(&format!("{d}/around-{}.ppm", if fi { "fi" } else { "en" })).unwrap(); }
+            draw(&mut screen, 33_900); assert!(ui.get_around_open());
+            draw(&mut screen, 34_100); assert!(!ui.get_around_open());
+            show_pairing(&ui, &PairState::default(), &mut 0, || None);
+            ui.set_around_open(true); show_pairing(&ui, &PairState { open: true, ..Default::default() }, &mut 0, || None); assert!(!ui.get_around_open());
+        } } }
+        // the longest texts of the second status row
+        for (n, fi, m) in [("a", true, 150), ("b", false, 150), ("c", true, 55)] { let q = render(&State { battery: Some(Battery { percent: 88, charging: true, minutes_full: Some(m), minutes_left: None }), wifi: Some(hub_ipc::Wifi { connected: n != "c", dbm: Some(-88) }), sensors: if n == "a" { vec![hub_ipc::Sensor { id: "A".into(), dbm: Some(-104), link: true, ..Default::default() }] } else { vec![] }, source: if n == "a" { "live" } else { "sim" }.into(), ..state(None, AgentView::default()) }, fi); if let Ok(d) = std::env::var("PICTURES") { q.save_ppm(&format!("{d}/row-{n}.ppm")).unwrap(); } }
+    }
     #[test] fn wifi_bars_follow_the_level() {
         let w = |connected, dbm| wifi_view(&hub_ipc::Wifi { connected, dbm }, true);
         assert_eq!([w(true, Some(-46)), w(true, Some(-58)), w(true, Some(-90)), w(false, None)], [(4, "–46 dBm".into()), (3, "–58 dBm".into()), (0, "–90 dBm".into()), (0, "ei Wi-Fiä".into())]);
     }
     #[test] fn battery_time_is_rounded_down() {
-        let t = |m, charging, fi| battery_text(&hub_ipc::Battery { percent: 84, charging, minutes_left: m }, fi);
+        let t = |m, charging, fi| battery_text(&hub_ipc::Battery { percent: 84, charging, minutes_left: m, ..Default::default() }, fi);
         assert_eq!([t(Some(408), false, true), t(Some(119), false, true), t(None, false, true).trim().into(), t(None, true, true), t(None, true, false)], ["84 % ~6 h", "84 % ~115 min", "84 %", "84 % lataa", "84 % charging"]);
+        let f = |percent, m, fi| battery_text(&hub_ipc::Battery { percent, charging: true, minutes_left: None, minutes_full: Some(m) }, fi);
+        assert_eq!([f(23, 151, true), f(23, 121, false), f(70, 150, true), f(90, 56, true), f(90, 115, false), f(99, 46, true), f(100, 3, true)], ["23 % lataa ~3 h", "23 % full ~2.5 h", "70 % lataa ~2,5 h", "90 % lataa ~1 h", "90 % full ~2 h", "99 % lataa ~50 min", "100 % täynnä"]);
     }
     fn count(s: &Screen, c: u32, y: std::ops::Range<usize>) -> usize { s.ram[y.start * s.w..y.end * s.w].iter().filter(|p| p.0 == c).count() }
     const BANNER: u32 = 0x3b3f5c;

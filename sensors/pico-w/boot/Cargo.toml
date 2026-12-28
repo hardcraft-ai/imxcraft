@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "pico-boot"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+test = false
+[[bin]]
+name = "pico-boot"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+firmware = { path = "../../../crates/firmware" }
+embassy-rp = { version = "0.10", features = ["rp2040", "critical-section-impl", "time-driver"] }
+embassy-time = "0.5"
+cortex-m = "0.7"
+cortex-m-rt = "0.7"

@@ -109,11 +109,11 @@ impl Slots {
         let t = t.clone(); self.write(&b)?;
         Ok(After::GoOn(t))
     }
-    /// Programs from a developer's machine, or those that were on the board before there were versions: into use without a trial. They keep
-    /// the number of what was in use, so that every real package is newer.
-    pub fn local(&self, product: &str, files: &[(String, PathBuf)], version: &str) -> io::Result<()> {
+    /// Programs from a developer's machine, or those that were on the board before there were versions: into use without a trial. `number`
+    /// is that of the commit they were built from, so that a package made before it is not offered over them; never lower than what was in use.
+    pub fn local(&self, product: &str, files: &[(String, PathBuf)], version: &str, number: u64) -> io::Result<()> {
         let old = self.current().and_then(|c| self.manifest(&c));
-        let m = Manifest { product: product.into(), number: old.as_ref().map_or(0, |m| m.number), version: version.into(), notes: Default::default(), files: vec![] };
+        let m = Manifest { product: product.into(), number: old.as_ref().map_or(0, |m| m.number).max(number), version: version.into(), notes: Default::default(), files: vec![] };
         let name = format!("local-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
         self.beside(&name, &m, |d| {
             fs::create_dir(d.join("bin"))?;
@@ -142,7 +142,7 @@ mod tests {
             let (secret, public) = package::keys().unwrap();
             fs::write(dir.join("hubd"), "old").unwrap();
             let slots = Slots::new(dir.join("root")); fs::create_dir_all(slots.releases()).unwrap();
-            slots.local("board", &[("hubd".into(), dir.join("hubd"))], "first").unwrap();
+            slots.local("board", &[("hubd".into(), dir.join("hubd"))], "first", 0).unwrap();
             Rig { slots, secret, public, dir }
         }
         fn package(&self, number: u64) -> Vec<u8> {
@@ -169,6 +169,14 @@ mod tests {
         assert!(r.stage(&r.package(2)).is_err() && r.stage(&r.package(1)).is_err());
         let m = r.stage(&r.package(3)).unwrap(); r.slots.switch(&m).unwrap(); r.slots.pass().unwrap();
         assert!(!r.slots.releases().join(old).exists() && r.slots.releases().join("2").exists());
+    }
+    #[test] fn a_package_made_before_what_a_developer_installed_is_not_wanted() {
+        let r = Rig::new("local"); let old = r.package(4); let same = r.package(5);
+        let bring = |n| { std::thread::sleep(std::time::Duration::from_millis(2)); r.slots.local("board", &[("hubd".into(), r.dir.join("hubd"))], "bench", n).unwrap() };
+        bring(5); assert!(r.stage(&old).is_err() && r.stage(&same).is_err());
+        // an older one brought by hand goes in, and the number stays
+        bring(3); assert!(r.stage(&same).is_err());
+        let m = r.stage(&r.package(6)).unwrap(); r.slots.switch(&m).unwrap(); assert_eq!(r.runs(), "6");
     }
     #[test] fn what_does_not_work_is_left_and_not_offered_again() {
         let r = Rig::new("back"); let old = r.runs(); let b = r.package(2);

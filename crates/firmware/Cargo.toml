@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "firmware"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "A signed program for a sensor or a radio board: what a file says, and whether it is ours"
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "2", default-features = false }

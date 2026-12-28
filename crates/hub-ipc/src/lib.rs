@@ -3,6 +3,8 @@
 //! `ui.sock` is the person at the device. `agent.sock` may read, write text into its own panel, propose notes that
 //! a person decides on the device, and start simulator scenarios. `source.sock` is where a sensor adapter, a separate
 //! program, delivers measurements when `hubd` runs with `--source external`.
+#[cfg(unix)]
+pub mod server;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::{io::{self, Read, Write}, os::unix::net::UnixStream};
@@ -81,6 +83,10 @@ pub struct State {
     #[serde(default)] pub update: Option<Update>,
     /// The screen has been heard within the last two seconds.
     #[serde(default)] pub screen: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub around: Vec<Around>,
+    #[serde(default, skip_serializing_if = "Board::is_empty")] pub board: Board,
+    /// What may be asked from afar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub remote: Vec<RemoteWhat>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct TraceName { pub kind: String, pub label: Text }
@@ -137,7 +143,42 @@ pub struct Battery {
     pub percent: u8, pub charging: bool,
     /// The gauge's own estimate at the present load; none while charging or when it is not known.
     #[serde(default)] pub minutes_left: Option<u32>,
+    /// While charging: until it is full.
+    #[serde(default)] pub minutes_full: Option<u32>,
 }
+
+/// What the board's own programs measure of the board, by name: `{"BATTERY_MA": 1239, "TEMP_1": 34}`. It is for the record, not for
+/// the screen. hubd ignores a file older than a minute.
+pub const BOARD: &str = "/run/imxcraft/board.json";
+pub type Board = std::collections::BTreeMap<String, f32>;
+
+/// The sensors and hubs that are heard, from their advertisements. Written by `sensor-link` every second; hubd ignores a file older than ten.
+pub const AROUND: &str = "/run/imxcraft/around.json";
+/// What a sensor or a hub tells of itself, and how it is heard here. Nobody has proven anything of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Around {
+    /// `false`: a hub.
+    pub sensor: bool, pub id: String, /// A hub's.
+    #[serde(default)] pub name: String,
+    /// Evened out over some advertisements. Also what is behind the word `distance`: walls and hands make it a guess.
+    pub dbm: i32, pub distance: Distance, /// Since it was heard last.
+    pub heard_s: u32,
+    /// Paired here.
+    #[serde(default)] pub mine: bool,
+    /// None: the sensor's program does not tell.
+    #[serde(default)] pub usage: Option<Usage>, /// Of a sensor: the hub that has it or had it last, its name if that hub is heard too, how the sensor hears it, and for how long it has been so.
+    #[serde(default)] pub hub: Option<String>, #[serde(default)] pub hub_name: Option<String>, #[serde(default)] pub hub_dbm: Option<i32>, #[serde(default)] pub since_s: Option<u32>,
+    /// Of a hub.
+    #[serde(default)] pub sensors: Option<u8>, #[serde(default)] pub battery: Option<u8>,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Usage { #[default] Free, InUse, Lost, LetGo }
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Distance { /// Within a hand's reach.
+    Here, Near, /// Some metres.
+    Room, #[default] Far }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Wifi { pub connected: bool, /// Signal level; none without a connection.
@@ -149,6 +190,8 @@ pub struct Sensor {
     pub id: String, pub dbm: Option<i32>, pub sent: u32, pub lost: u32,
     /// Set by hubd. `given_up`: the link has been down so long that it is no longer looked for; the person shows a label again.
     #[serde(default)] pub link: bool, #[serde(default)] pub given_up: bool,
+    /// Set by hubd: the measurements taken from it by name, traces with a `~` before theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub gives: Vec<String>,
 }
 
 /// A short text from one of the board's own programs, for example a tag that was read: plain UTF-8, shown for [`NOTICE_S`] seconds after it was written.
@@ -190,7 +233,8 @@ pub const SOURCE_PROTOCOL: u32 = 1;
 pub enum FromSource {
     /// First message; another protocol number is refused (HAL-03). `sensor`: whose measurements these are. Several adapters may
     /// be there at a time, each for a sensor of its own; one with the same sensor replaces the earlier one.
-    Hello { protocol: u32, name: String, version: String, #[serde(default)] sensor: Option<String> },
+    /// `firmware`: the kind of board, when its program can be changed (`firmware` crate); `version` is then the program's.
+    Hello { protocol: u32, name: String, version: String, #[serde(default)] sensor: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] firmware: Option<String> },
     /// `name`: as in the hub's profile, or `#` and the number it has there. Where the profile knows a second of the same quantity,
     /// another sensor's values become that one. `validity`: valid, questionable, invalid, sensor_off.
     Metric { name: String, value: Option<f32>, validity: String, #[serde(default)] age_ms: u64 },
@@ -202,24 +246,87 @@ pub enum FromSource {
     GivenUp,
     /// The sensor was handed over to another hub on purpose: nothing of it stays here, and its silence is no alarm.
     LetGo,
+    /// Another program runs in the sensor now, because a person chose so: what the one before measured is not missed. What this
+    /// one measures comes again by itself.
+    Anew,
     /// How the sensor is heard, every few seconds.
     Sensor(Sensor),
 }
+
+/// What a person signed in at the server's page may ask of a hub. A board allows it when the file [`REMOTE`] is there. Alarms are
+/// not among these: they are acknowledged and silenced at the device only.
+pub const REMOTE: &str = "/etc/imxcraft/remote";
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteWhat { /// `sensor` comes to this hub, also from another one. The hub, or the server, has to know its label.
+    Pair, /// `sensor` is let go.
+    Release, /// The pairing window with the camera, as from the button.
+    Camera, Close, /// The hub shows which one it is.
+    Show, /// The update that is offered.
+    Update, /// The whole board.
+    Restart, /// What its programs have written of late.
+    Log }
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePhase { Looking, Connecting, Done, /// Its label is not known.
+    Unknown, NotFound, Refused, Full, NoCamera, /// The board's programs are being updated.
+    Updating, Closed, /// The board does not allow it, or not now.
+    No }
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Remote { /// Server to hub.
+    RemoteDo { id: u32, what: RemoteWhat, #[serde(default, skip_serializing_if = "Option::is_none")] sensor: Option<String> }, /// Hub to server.
+    RemoteIs { id: u32, phase: RemotePhase }, /// A line of the log, oldest first; `RemoteIs` ends them.
+    RemoteLog { id: u32, line: String } }
+
+/// Programs of sensors and radio boards, between a hub and the server. The server hands out files, a person signed in there chooses;
+/// the hub looks at the signature, moves the program and tells how it goes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Firmware {
+    /// Server to hub.
+    FirmwareSet { sensor: String, target: String, version: String },
+    /// Hub to server, at every change. `version`: the one that runs. `next`: the one on its way.
+    FirmwareIs { sensor: String, target: String, version: String, phase: FirmwarePhase, #[serde(default, skip_serializing_if = "Option::is_none")] next: Option<String>, #[serde(default)] percent: u8 },
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwarePhase { Runs, Fetching, Sending, /// All of it is there; it starts, and has to show that it works.
+    Starting, /// It did not work: the one before is back.
+    Back, /// Nothing was changed: no file, a false signature, another board's program, or the link went.
+    Failed, /// The sensor is not at this hub any more.
+    Gone }
 
 /// Between the `sensor-link` programs of two hubs, through `hub-link` and the server: see `sensor-link`'s `handover.rs`.
 /// Addresses, numbers and proofs in hexadecimal.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Handover {
-    SensorAsk { sensor: String, asker: String },
+    SensorAsk { sensor: String, asker: String, /// It will say when it has the sensor. A hub from before this does not.
+        #[serde(default)] tells: bool, /// What people call the hub that asks; for the screen only.
+        #[serde(default, skip_serializing_if = "String::is_empty")] name: String },
+    /// A person at the hub that has the sensor gives it to the hub `to`, whose label for it has to be known there or to the server.
+    /// `proof` is made with the label's key: only who has the sensor can give it.
+    SensorGive { sensor: String, to: String, giver: String, name: String, proof: String },
+    /// `to` cannot take it.
+    SensorNotTaken { sensor: String, giver: String, why: NotTaken },
     SensorHeld { sensor: String, asker: String, holder: String },
     SensorRelease { sensor: String, asker: String, holder: String, proof: String },
+    SensorTaken { sensor: String, asker: String, holder: String, proof: String },
     SensorGone { sensor: String, asker: String },
     /// Hub to server: this tag stands for this sensor. `tag` is not the tag's number, and `sealed` only the hubs can open.
     TagTie { tag: String, sensor: String, at_ms: u64, sealed: String }, TagFind { tag: String },
     /// The server's answer; without a tie `sealed` is missing.
     TagIs { tag: String, sealed: Option<String> },
 }
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotTaken { /// It has as many as it can have.
+    Full, /// Its programs are being updated.
+    Updating, /// Its label is not known there.
+    Unknown, /// Somebody is pairing a sensor there just now.
+    Busy, /// The radio did not reach it from there.
+    NotFound }
 /// Socket of `sensor-link`, in [`DIR`], for `hub-link` only.
 pub const HANDOVER: &str = "handover.sock";
 
@@ -231,7 +338,9 @@ pub enum PairRequest { Open, Close, /// Yes, the sensor that is held against the
     Accept, /// The button: opens, or closes what is open; yes to a sensor nearby.
     Toggle, /// The paired sensor is let go.
     Forget, /// An NFC tag was seen: its number in hexadecimal.
-    Tag { uid: String } }
+    Tag { uid: String }, /// All sensors go to another hub that is heard: its `id` in [`Around`].
+    Give { to: String }, /// Another hub is held against this one, as their NFC or the strength of its advertisement tells.
+    Beside }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
@@ -242,12 +351,18 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
     TagUnknown, /// Its number is another one every time.
     TagChanges, /// The tag's sensor is connected already.
     Already, /// The label was shown to another hub, which has the sensor now.
-    Moved, /// `sensor` is held against the hub: pair it?
+    Moved, /// The sensors are going to `hub`: `done` of `all` have gone.
+    Giving, /// They all went.
+    Given, /// `done` of `all` went, the rest are here as before.
+    GivenPart, /// Another hub was held against this one, which has sensors to give: ask whether they go to `hub`, whose id is in `sensor`.
+    Beside, /// `sensor` is held against the hub: pair it?
     Near, /// The programs are being updated: no sensor is paired meanwhile.
     Updating }
 /// `frame` moves when there is a new picture in [`PREVIEW`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String }
+pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String,
+    /// The other hub, where a sensor goes or comes from, as people call it; empty when there is none or it did not tell.
+    #[serde(default)] pub hub: String, #[serde(default)] pub done: u8, #[serde(default)] pub all: u8 }
 /// Camera picture for the screen, 24-bit RGB; there only while the camera is on.
 pub const PREVIEW: &str = "/run/imxcraft/preview.rgb";
 pub const PREVIEW_W: usize = 472;

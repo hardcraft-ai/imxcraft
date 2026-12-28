@@ -7,13 +7,14 @@
 //! with it. So a stranger cannot read the sensor, another device cannot pass for it, and an old packet cannot be
 //! played again. The hub keeps the key in memory only.
 //!
-//! There are two ways to keep the values private. The first is Bluetooth's own encryption (LE Secure Connections), asked for by
-//! the hub before anything else. A telephone asks its owner about that at every connection, also when a link that broke is made
-//! again. In the second, a *sealed* session, Bluetooth is not asked: the packets themselves are encrypted, with a key made for
-//! the session from the label's. The hub chooses by which proof it writes; it is one and the same
+//! There are two ways to keep the values private. In a *sealed* session, which all hubs here use, the packets themselves are
+//! encrypted, with a key made for the session from the label's. In the other one Bluetooth's own encryption (LE Secure
+//! Connections) is asked for before anything else: it takes a second more at every connection, and a telephone asks its owner about
+//! it each time. The hub chooses by which proof it writes; it is one and the same
 //! characteristic, as telephones remember a device's list of them and do not see one added later.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+pub mod air;
 use chacha20::{ChaCha20, cipher::{KeyIvInit, StreamCipher}};
 use heapless::{String, Vec};
 use hmac::{Hmac, Mac};
@@ -28,6 +29,26 @@ pub const DATA: u128 = 0x5c0a0004_69d2_4f0e_9b57_1f3a8c26d4e1;
 pub const MAX_PACKET: usize = 128;
 /// Written to the proof characteristic once paired: send no more, the hub reads what is on its way and then ends the link.
 pub const STOP: &[u8] = b"stop";
+/// Changing the sensor's program over the air. All of it goes through the proof characteristic, a write at a time, and only once
+/// paired: first [`Session::begin`] with the head of the signed file (`firmware::Head`), then [`piece`]s in order. The sensor
+/// answers each write when it is ready for the next, measures on meanwhile, and tells with [`Message::Image`] how it goes.
+const BEGIN: u8 = 0xf0;
+const PIECE: u8 = 0xf1;
+/// Written to the proof characteristic once paired: which hub this is, for the sensor to tell in its advertisements. A sensor that
+/// does not know the word leaves it alone.
+const HUB_IS: u8 = 0xf2;
+/// Bytes of the program in one write; fits what a telephone's link carries.
+pub const PIECE_BYTES: usize = 160;
+/// The longest thing the hub writes.
+pub const MAX_WRITE: usize = 5 + PIECE_BYTES;
+pub type Write = Vec<u8, MAX_WRITE>;
+pub fn piece(from: u32, bytes: &[u8]) -> Write {
+    let mut w = Write::new();
+    let _ = w.push(PIECE); let _ = w.extend_from_slice(&from.to_le_bytes()); let _ = w.extend_from_slice(&bytes[..bytes.len().min(PIECE_BYTES)]);
+    w
+}
+/// Where it belongs, and the bytes.
+pub fn is_piece(w: &[u8]) -> Option<(u32, &[u8])> { let (at, b) = w.strip_prefix(&[PIECE])?.split_at_checked(4)?; Some((u32::from_le_bytes(at.try_into().ok()?), b)) }
 const HEAD: usize = 7;
 const TAG: usize = 8;
 pub const MAX_BODY: usize = MAX_PACKET - HEAD - TAG;
@@ -62,6 +83,20 @@ impl Label {
     }
     pub fn is_handover(&self, asker: &[u8; 16], holder: &[u8; 16], proof: &[u8; 16]) -> bool {
         mac(&self.key, &[b"handover", &self.address, asker, holder]).verify_truncated_left(proof).is_ok()
+    }
+    /// Shows the hub `to` that who gives the sensor has its label. `giver`: a random number, used once.
+    pub fn give(&self, to: &[u8; 3], giver: &[u8; 16]) -> [u8; 16] {
+        mac(&self.key, &[b"give", &self.address, to, giver]).finalize().into_bytes()[..16].try_into().expect("16 bytes")
+    }
+    pub fn is_give(&self, to: &[u8; 3], giver: &[u8; 16], proof: &[u8; 16]) -> bool {
+        mac(&self.key, &[b"give", &self.address, to, giver]).verify_truncated_left(proof).is_ok()
+    }
+    /// Shows the hub that lent the sensor that the asking one has it now.
+    pub fn taken(&self, asker: &[u8; 16], holder: &[u8; 16]) -> [u8; 16] {
+        mac(&self.key, &[b"taken", &self.address, asker, holder]).finalize().into_bytes()[..16].try_into().expect("16 bytes")
+    }
+    pub fn is_taken(&self, asker: &[u8; 16], holder: &[u8; 16], proof: &[u8; 16]) -> bool {
+        mac(&self.key, &[b"taken", &self.address, asker, holder]).verify_truncated_left(proof).is_ok()
     }
 }
 fn hex<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -102,10 +137,37 @@ impl Session {
     /// The sensor's side: a session only for a hub that has the key.
     pub fn accept(label_key: &[u8; 16], sensor: &[u8; 16], written: &[u8]) -> Option<Session> { Session::new(label_key, sensor, &written.get(..16)?.try_into().ok()?).proven(written) }
     pub fn accept_sealed(label_key: &[u8; 16], sensor: &[u8; 16], written: &[u8]) -> Option<Session> { Session::sealed(label_key, sensor, &written.get(..16)?.try_into().ok()?).proven(written) }
+    /// Knows what this session's hub writes, and nothing more: for the part of the sensor that listens while another sends.
+    pub fn reader(&self) -> Session { Session { key: self.key, cipher: None, count: 0 } }
     pub fn is_sealed(&self) -> bool { self.cipher.is_some() }
     /// What ends a sealed session, written where the proof was. As nobody else can make it, nobody else can end it.
     pub fn stop(&self) -> [u8; 16] { mac(&self.key, &[b"stop"]).finalize().into_bytes()[..16].try_into().expect("16 bytes") }
     pub fn is_stop(&self, written: &[u8]) -> bool { written.len() == 16 && mac(&self.key, &[b"stop"]).verify_truncated_left(written).is_ok() }
+    pub fn hub_is(&self, hub: &air::Hub) -> Write {
+        let mut w = Write::new();
+        let _ = w.push(HUB_IS); let _ = w.extend_from_slice(hub);
+        let _ = w.extend_from_slice(&mac(&self.key, &[b"hub is", hub]).finalize().into_bytes()[..TAG]);
+        w
+    }
+    pub fn is_hub(&self, w: &[u8]) -> Option<air::Hub> {
+        let (hub, tag) = w.strip_prefix(&[HUB_IS])?.split_at_checked(3)?;
+        mac(&self.key, &[b"hub is", hub]).verify_truncated_left(tag).ok().filter(|_| tag.len() == TAG)?;
+        hub.try_into().ok()
+    }
+    /// A new program is coming: `head` is the start of its file. Shows that it is this session's hub that asks.
+    pub fn begin(&self, head: &[u8]) -> Write {
+        let mut w = Write::new();
+        let _ = w.push(BEGIN); let _ = w.extend_from_slice(head);
+        let _ = w.extend_from_slice(&mac(&self.key, &[b"begin", head]).finalize().into_bytes()[..TAG]);
+        w
+    }
+    /// The sensor's side of [`Session::begin`]: the head, if this hub sent it.
+    pub fn is_begin<'a>(&self, w: &'a [u8]) -> Option<&'a [u8]> {
+        let b = w.strip_prefix(&[BEGIN])?;
+        let (head, tag) = b.split_at_checked(b.len().checked_sub(TAG)?)?;
+        mac(&self.key, &[b"begin", head]).verify_truncated_left(tag).ok()?;
+        Some(head)
+    }
     /// The packet's number is what makes each one's key stream different; only the sensor sends any.
     fn cover(&self, count: u32, p: &mut [u8]) {
         let Some(key) = &self.cipher else { return };
@@ -140,6 +202,9 @@ impl Session {
 
 /// What is measured, as a number that the hub's profile knows (`code`). Values and traces have numbers of their own.
 pub const LIGHT: u8 = 5;
+pub const AIR: u8 = 6;
+/// The sensor's own chip: warmer than the air round it.
+pub const CHIP: u8 = 9;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
 pub enum Validity { Valid = 0, Questionable = 1, Invalid = 2, SensorOff = 3 }
@@ -151,13 +216,26 @@ pub enum Message {
     Value { what: u8, validity: Validity, milli: i32 },
     /// 0..1000, for display.
     Wave { what: u8, period_us: u32, samples: Vec<u16, SAMPLES> },
+    /// The first thing in a session: the program that runs, `target version`. `back`: a newer one did not work, and this is the one before.
+    Runs { back: bool, name: String<48> },
+    /// How the new program does. `done`: bytes that are safely there, and where the next piece begins.
+    Image { state: ImageState, done: u32 },
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(u8)]
+pub enum ImageState { /// Send on from `done`.
+    Taking = 0, /// All of it is there and right: the sensor starts again with it.
+    Starts = 1, /// Not for this sensor, or too long.
+    Refused = 2, /// What came is not what the head says.
+    Broken = 3 }
 impl Message {
-    fn kind(&self) -> u8 { match self { Message::Value { .. } => 1, Message::Wave { .. } => 2 } }
+    fn kind(&self) -> u8 { match self { Message::Value { .. } => 1, Message::Wave { .. } => 2, Message::Runs { .. } => 3, Message::Image { .. } => 4 } }
     fn write(&self, p: &mut Packet) {
         match self {
             Message::Value { what, validity, milli } => { let _ = p.extend_from_slice(&[*what, *validity as u8]); let _ = p.extend_from_slice(&milli.to_le_bytes()); }
             Message::Wave { what, period_us, samples } => { let _ = p.push(*what); let _ = p.extend_from_slice(&period_us.to_le_bytes()); for s in samples { let _ = p.extend_from_slice(&s.to_le_bytes()); } }
+            Message::Runs { back, name } => { let _ = p.push(*back as u8); let _ = p.extend_from_slice(name.as_bytes()); }
+            Message::Image { state, done } => { let _ = p.push(*state as u8); let _ = p.extend_from_slice(&done.to_le_bytes()); }
         }
     }
     fn read(kind: u8, b: &[u8]) -> Option<Message> {
@@ -168,6 +246,8 @@ impl Message {
                 milli: i32::from_le_bytes([a, b, c, d]) }),
             (2, &[t, a, b, c, d, ref s @ ..]) if s.len() % 2 == 0 => Some(Message::Wave {
                 what: t, period_us: u32::from_le_bytes([a, b, c, d]), samples: s.chunks(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect() }),
+            (3, &[back, ref name @ ..]) => Some(Message::Runs { back: back == 1, name: String::try_from(core::str::from_utf8(name).ok()?).ok()? }),
+            (4, &[s, a, b, c, d]) => Some(Message::Image { state: match s { 0 => ImageState::Taking, 1 => ImageState::Starts, 2 => ImageState::Refused, 3 => ImageState::Broken, _ => return None }, done: u32::from_le_bytes([a, b, c, d]) }),
             _ => None,
         }
     }
@@ -176,6 +256,13 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn only_this_sessions_hub_says_which_hub_it_is() {
+        let (a, b) = (Session::sealed(&[1; 16], &[2; 16], &[3; 16]), Session::sealed(&[1; 16], &[2; 16], &[4; 16]));
+        let w = a.hub_is(&[5, 6, 7]);
+        assert_eq!((a.reader().is_hub(&w), b.is_hub(&w)), (Some([5, 6, 7]), None));
+        for n in 0..w.len() { assert_eq!(a.is_hub(&w[..n]), None); }
+        assert!(a.is_begin(&w).is_none() && is_piece(&w).is_none() && !a.is_stop(&w));
+    }
     const K: [u8; 16] = [7; 16];
     fn pair() -> (Session, Session) {
         let hub = Session::new(&K, &[1; 16], &[2; 16]);
@@ -194,6 +281,22 @@ mod tests {
         assert!(Session::accept(&K, &[3; 16], &right).is_none(), "an old proof does not fit a new connection");
         for n in 0..32 { assert!(Session::accept(&K, &[1; 16], &right[..n]).is_none()); }
         assert!(Session::accept(&K, &[1; 16], &right).is_some());
+    }
+    #[test] fn a_new_program_is_begun_only_by_this_sessions_hub() {
+        let (sensor, hub) = pair();
+        let head = [9; 148];
+        let w = hub.begin(&head);
+        assert_eq!(sensor.is_begin(&w), Some(&head[..]));
+        assert!(Session::new(&[8; 16], &[1; 16], &[2; 16]).is_begin(&w).is_none());
+        let mut bad = w.clone(); bad[20] ^= 1; assert!(sensor.is_begin(&bad).is_none());
+        assert_eq!(is_piece(&piece(4_096, &[5; 200])), Some((4_096, &[5; PIECE_BYTES][..])));
+        assert!(is_piece(&w).is_none() && is_piece(&hub.stop()[..3]).is_none());
+    }
+    #[test] fn how_the_program_does_goes_through() {
+        let (mut sensor, mut hub) = pair();
+        for m in [Message::Runs { back: true, name: String::try_from("pico-w-sensor 1.0").unwrap() }, Message::Image { state: ImageState::Broken, done: 70_000 }] {
+            assert_eq!(hub.open(&sensor.seal(&m, 0)).unwrap().2, m);
+        }
     }
     #[test] fn packets_open_once_and_only_untouched() {
         let (mut sensor, mut hub) = pair();

@@ -110,8 +110,8 @@ impl Monitor {
         h.until(1_000, |m| match m { FromHub::Trend { name, step_s, buckets } => Some(Ok(json!({ "name": name, "bucket_seconds": step_s, "buckets": buckets }))), FromHub::Refused { why } => Some(Err(why)), _ => None })
     }) }
 
-    #[tool(description = "Data source, versions, radio link, alarm lamp, battery, Wi-Fi signal in dBm and the running simulator scenario. battery is null when the board has no gauge; minutes_left is the gauge's estimate.", annotations(read_only_hint = true))]
-    fn get_device_status(&self) -> Answer { self.run("get_device_status", json!({}), |h| { let s = h.state()?; Ok(json!({ "source": source_note(&s), "source_version": s.source_version, "hub_version": s.hub_version, "radio_link": s.link, "scenario": s.scenario, "lamp": s.lamp, "battery": s.battery, "wifi": s.wifi, "agent": s.agent })) }) }
+    #[tool(description = "Data source, versions, radio link, alarm lamp, battery, Wi-Fi signal in dBm and the running simulator scenario. battery is null when the board has no gauge; minutes_left and, while charging, minutes_full are estimates. board: what the board's own programs measure of it. around: sensors and hubs heard on the radio, what each tells of itself (usage: free, in_use, lost, let_go; whose, since when, how strong); nobody has proven it, and distance is a guess from the strength.", annotations(read_only_hint = true))]
+    fn get_device_status(&self) -> Answer { self.run("get_device_status", json!({}), |h| { let s = h.state()?; Ok(json!({ "source": source_note(&s), "source_version": s.source_version, "hub_version": s.hub_version, "radio_link": s.link, "scenario": s.scenario, "lamp": s.lamp, "battery": s.battery, "wifi": s.wifi, "board": s.board, "around": s.around, "agent": s.agent })) }) }
 
     #[tool(description = "Picture of the device screen as a person sees it.", annotations(read_only_hint = true))]
     fn take_screenshot(&self) -> Answer {

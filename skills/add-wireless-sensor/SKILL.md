@@ -28,6 +28,6 @@ Several hubs on one server: give each the same `/etc/imxcraft/tags.key` (`openss
 - `journalctl -u sensor-link` on the board, and the Pico's USB serial port, tell each side's story. The camera's picture on the screen shows whether the code is sharp and whole.
 - "The sensor does not answer": is it on, near, and not paired to another hub? One hub at a time.
 - "Did not accept the code": the label is from before the last `provision.py`.
-- Pairing breaks: `btmon` on the board. "Numeric comparison failed" means that BlueZ asked and nobody answered: another program has taken the place of the default agent.
+- Pairing breaks: `journalctl -u sensor-link` tells how far it came, `btmon` on the board what the radio did.
 
 Done when, on the real devices: the printed label pairs in a few seconds; a label with a wrong key is refused; cutting the sensor's power gives "Radio link lost" within 3 s and the values go stale; the power back brings them back without the label; restarting `hubd` keeps the sensor; "Let sensor go" returns to the simulator, and the banner tells which one is shown.

@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// The page around hub-phone. The program that shows the page sets `window.start = { fi, kept, near }` first, gives messages
+// The page around hub-phone. The program that shows the page sets `window.start = { fi, kept, near, firmware, name }` first, in the page's own head: a script that a web view adds may run too late (`name`: what others see this telephone called, its model rather than its owner; `firmware`: the public key of those whose programs sensors get), gives messages
 // (hub-phone's `In`) with `window.tell(text)`, gets a JSON array of `Out` through `window.order(text)`,
 // and tells with `window.shown(false)` that nobody sees the page.
+//
+// In the background the page's own clock slows down or stops. A program that may go on there says `window.away(true)` and then
+// asks `window.beat()` several times a second: that moves the hub on and answers `{ orders, alarm }`, a JSON text. No answer
+// means that the hub does not run, and the program has to tell the person that no alarm comes.
 const start = { fi: true, kept: '', near: -38, ...window.start }, $ = id => document.getElementById(id);
-const host = m => (window.order ?? console.log)(JSON.stringify(m));
+let held = null; // orders for the next beat, while away
+const host = m => held ? held.push(...m) : (window.order ?? console.log)(JSON.stringify(m));
 async function unpack(text) {
   const b = Uint8Array.from(atob(text), c => c.charCodeAt(0));
   return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
@@ -41,6 +46,8 @@ async function camera(on) {
 window.shown = on => { if (on !== seen) { seen = on; if (wanted) camera(true); } };
 // a program in the background may not get its word through in time; the browser itself tells this
 document.addEventListener('visibilitychange', () => { if (wanted) camera(true); });
+window.away = on => { const h = held ?? []; held = on ? h : null; if (!on && h.length) host(h); };
+window.beat = () => { if (!phone) return ''; phone.tick(performance.now()); obey(); return JSON.stringify({ orders: held?.splice(0) ?? [], alarm: phone.alarm() }); };
 const sounds = {};
 function obey() {
   const all = phone.orders(); if (all === '[]') return;
@@ -56,6 +63,9 @@ try {
   const m = await init({ module_or_path: await unpack(/*WASM*/'') }), ctx = $('screen').getContext('2d', { alpha: false });
   fixed = { look_width: Phone.look_width(), look_height: Phone.look_height(), sound: p => Phone.sound(p, 0.9) };
   phone = new Phone(start.fi, start.kept, start.near);
+  if (start.name) phone.name(start.name);
+  if (start.remote) phone.remote(true);
+  if (start.firmware) phone.firmware_key(start.firmware);
   window.tell = t => phone.tell(t);
   const at = e => { const r = $('screen').getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 480, (e.clientY - r.top) / r.height * 800]; };
   let finger = null;

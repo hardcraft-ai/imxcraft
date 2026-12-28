@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! imxcraft-update daemon – offers what is in the inbox, installs it when the person says so, watches the new version, goes back if it does not work
 //! imxcraft-update offer FILE | status | go – on the board: gives a package to the daemon; what it does; the same as the person's yes
-//! imxcraft-update local VERSION FILE… – programs from a developer's machine, into use at once
+//! imxcraft-update local [--number N] VERSION FILE… – programs from a developer's machine, into use at once
+//! imxcraft-update firmware OUT PROGRAM --key FILE --target KIND --version V – a sensor's or a radio board's program, signed
 //! imxcraft-update keys DIR | pack OUT --key FILE --product P --number N --version V [--notes-fi T --notes-en T] FILE… | check FILE --public FILE
 //!
 //! This program is not in the packages it installs: the one that is known to work judges the new ones.
@@ -175,7 +176,7 @@ fn work() -> io::Result<()> {
             println!("in use: {} ({}), {c}\nbook: {}", m.version, m.number, serde_json::to_string(&s.book())?);
             println!("told: {}", hub_ipc::update(UPDATE).map_or("nothing".into(), |u| serde_json::to_string(&u).unwrap())); Ok(())
         }
-        "local" => { if args.len() < 2 { return Err(bad("local VERSION FILE…")); } let v = args.remove(0); Slots::new(ROOT).local(&product(), &named(&args), &v) }
+        "local" => { let number = take(&mut args, "--number").map_or(Ok(0), |n| n.parse().map_err(|_| bad("--number")))?; if args.len() < 2 { return Err(bad("local VERSION FILE…")); } let v = args.remove(0); Slots::new(ROOT).local(&product(), &named(&args), &v, number) }
         "keys" => {
             use std::os::unix::fs::OpenOptionsExt; use io::Write;
             let d = PathBuf::from(args.first().ok_or_else(|| bad("which directory?"))?); let (s, p) = package::keys()?;
@@ -191,12 +192,18 @@ fn work() -> io::Result<()> {
             let m = package::pack(File::create(&out)?, &unhex(&fs::read_to_string(key)?)?, Manifest { product, number: number.parse().map_err(|_| bad("--number"))?, version, notes, files: vec![] }, &files)?;
             println!("{out}: {} ({}), {} files, {} kB, packed {} kB", m.version, m.number, m.files.len(), m.size() / 1024, fs::metadata(&out)?.len() / 1024); Ok(())
         }
+        "firmware" => {
+            let mut need = |n: &str| take(&mut args, n).ok_or_else(|| bad(format!("{n} is missing")));
+            let (key, target, version) = (need("--key")?, need("--target")?, need("--version")?);
+            let [out, program] = &args[..] else { return Err(bad("OUT and the program")) };
+            package::firmware(out, &unhex(&fs::read_to_string(key)?)?, &target, &version, &fs::read(program)?)
+        }
         "check" => {
             let k = take(&mut args, "--public").unwrap_or(PUBLIC.into());
             let m = package::open(&mut BufReader::new(File::open(args.first().ok_or_else(|| bad("which file?"))?)?), &public(&k)?)?;
             println!("{}", serde_json::to_string_pretty(&m)?); Ok(())
         }
-        _ => Err(bad("daemon | offer FILE | status | go | local VERSION FILE… | keys DIR | pack OUT … | check FILE")),
+        _ => Err(bad("daemon | offer FILE | status | go | local VERSION FILE… | keys DIR | pack OUT … | firmware OUT PROGRAM … | check FILE")),
     }
 }
 fn main() { if let Err(e) = work() { eprintln!("imxcraft-update: {e}"); std::process::exit(1); } }

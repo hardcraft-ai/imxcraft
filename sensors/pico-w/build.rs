@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Puts memory.x where the linker looks for it and fetches the radio chip's firmware.
+//! Puts ram.x where the linker looks for it, fetches the radio chip's firmware and makes it one file, `radio.bin`.
 //!
-//! The CYW43439 on a Pico W runs Infineon's firmware, which the program carries and loads into the chip at every start.
+//! The CYW43439 on a Pico W runs Infineon's firmware, which the program loads into the chip at every start. It has a place
+//! of its own in the flash (boot/src/lib.rs), so that a new program over the air is without it.
 //! It is not in this repository: it is fetched once, from the commit of Embassy's repository that cyw43 0.7 was
 //! published from, and checked against its SHA-256. Its licence (the Permissive Binary License 1.0) comes with it into
 //! the build folder; anyone passing a built program on passes that on too.
@@ -19,9 +20,11 @@ const FILES: [(&str, &str); 5] = [
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::copy("memory.x", out.join("memory.x")).unwrap();
-    println!("cargo:rustc-link-search={}", out.display());
-    println!("cargo:rerun-if-changed=memory.x");
+    // another name here: the linker would take a memory.x of the folder it is started in before this one
+    fs::copy("ram.x", out.join("memory.x")).unwrap();
+    println!("cargo:rustc-link-arg-bins=-L{}", out.display());
+    for a in ["--nmagic", "-Tlink.x"] { println!("cargo:rustc-link-arg-bins={a}"); }
+    println!("cargo:rerun-if-changed=ram.x");
     println!("cargo:rerun-if-changed=build.rs");
     let sum = |d: &[u8]| Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect::<String>();
     for (name, want) in FILES {
@@ -32,4 +35,10 @@ fn main() {
         let got = sum(&fs::read(&at).unwrap());
         assert!(want.is_empty() || got == want, "{name}: SHA-256 {got}, not the {want} expected");
     }
+    // "IMXCRAD1", four lengths, then the four, each from a multiple of four
+    let parts: Vec<Vec<u8>> = FILES[..4].iter().map(|(n, _)| fs::read(out.join(n)).unwrap()).collect();
+    let mut all = b"IMXCRAD1".to_vec();
+    for p in &parts { all.extend((p.len() as u32).to_le_bytes()); }
+    for p in &parts { all.extend(p); while all.len() % 4 != 0 { all.push(0xff); } }
+    fs::write(out.join("radio.bin"), all).unwrap();
 }

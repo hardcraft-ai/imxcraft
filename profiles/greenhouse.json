@@ -5,11 +5,12 @@
     { "name": "SOIL", "label": { "fi": "Multa", "en": "Soil" }, "ucum": "%", "unit": "%", "tint": "#e0a878", "code": 8, "second": "SOIL 2" },
     { "name": "SOIL 2", "label": { "fi": "Multa", "en": "Soil" }, "ucum": "%", "unit": "%", "tint": "#e0a878" },
     { "name": "RH", "label": { "fi": "Kosteus", "en": "Humid." }, "ucum": "%", "unit": "%", "tint": "#9dbbff", "code": 7 },
-    { "name": "LUX", "label": { "fi": "Valo", "en": "Light" }, "ucum": "lx", "unit": "lx", "thousands": "klx", "decimals": 1, "tint": "#ffe2a8", "code": 5 }
+    { "name": "LUX", "label": { "fi": "Valo", "en": "Light" }, "ucum": "lx", "unit": "lx", "thousands": "klx", "decimals": 1, "tint": "#ffe2a8", "code": 5 },
+    { "name": "CHIP", "label": { "fi": "Siru", "en": "Chip" }, "ucum": "Cel", "unit": "°C", "decimals": 1, "tint": "#b9c2cc", "code": 9 }
   ],
   "traces": [{ "kind": "light", "label": { "fi": "Valo", "en": "Light" }, "code": 5 }],
   "sweep": { "fi": "4 s", "en": "4 s" },
-  "screen": { "main": ["AIR", "LUX"], "left": ["SOIL"], "right": ["RH"], "fourth": ["SOIL 2", "LUX"] },
+  "screen": { "main": ["AIR", "LUX"], "left": ["SOIL"], "right": ["RH", "CHIP"], "fourth": ["SOIL 2", "LUX"] },
   "rules": [
     { "id": 1, "of": "AIR", "when": { "below": 5 }, "delay_s": 5, "priority": "high", "text": { "fi": "Pakkasen vaara", "en": "Danger of frost" } },
     { "id": 2, "of": "AIR", "when": { "above": 38 }, "delay_s": 5, "priority": "high", "text": { "fi": "Liian kuuma", "en": "Too hot" } },
@@ -21,7 +22,8 @@
     { "id": 11, "of": "SOIL", "when": "missing", "priority": "medium", "text": { "fi": "Multa{n}: ei mittausta", "en": "Soil{n}: no reading" } },
     { "id": 12, "of": "RH", "when": "missing", "priority": "medium", "text": { "fi": "Kosteus: ei mittausta", "en": "Humidity: no reading" } },
     { "id": 13, "of": "LUX", "when": "missing", "priority": "low", "text": { "fi": "Valo: ei mittausta", "en": "Light: no reading" } },
-    { "id": 14, "of": "SOIL 2", "when": "missing", "priority": "medium", "text": { "fi": "Multa{n}: ei mittausta", "en": "Soil{n}: no reading" } }
+    { "id": 14, "of": "SOIL 2", "when": "missing", "priority": "medium", "text": { "fi": "Multa{n}: ei mittausta", "en": "Soil{n}: no reading" } },
+    { "id": 15, "of": "CHIP", "when": "missing", "priority": "low", "text": { "fi": "Siru: ei mittausta", "en": "Chip: no reading" } }
   ],
   "simulator": {
     "values": {

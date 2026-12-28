@@ -20,7 +20,8 @@ Hold BOOTSEL while plugging the board in, then:
 
 ```sh
 python3 provision.py ../../../sensor-1.txt    # once: a new address and key into the flash; the file is the label's text
-cargo run --release                           # build, write, start
+python3 flash.py build ../../../1.0.imxfw --version 1.0 --key ../../../keys/update.key
+python3 flash.py write ../../../1.0.imxfw     # the boot loader, this program and the radio chip's files
 ```
 
 Print the file's text as a QR code and put it on the sensor. **The text is the sensor's secret**: whoever has it can read the
@@ -28,7 +29,18 @@ sensor. Keep it out of git and off public pictures. Writing the program again ke
 makes the old label useless.
 
 The LED tells the state (short flash: waiting, on: paired, fast: no label), and the USB serial port prints a line a second.
-`bootsel` on that port goes back to BOOTSEL.
+`bootsel` on that port goes back to BOOTSEL. The signing key comes from `imxcraft-update keys DIR`; `IMX_FIRMWARE_PUB` names the
+file with its public half. A sensor runs only programs signed with that key.
+
+## A new program over the air
+
+Put signed programs where the server finds them (`FIRMWARE`, see `server/README.md`) and choose one on the web page. The hub
+fetches it, looks at the signature and sends it to the sensor 160 bytes at a time while measuring goes on: the program runs from
+RAM, so writing the flash does not stop it. After a break the sending goes on from where it was. Then the sensor starts again.
+The boot loader (`boot/`) gives the new program one try: it has to find its hub in 40 s and go on with it for 8 s, or the one before it comes back by itself.
+It also looks at the signature and the SHA-256 at every start. A program can be 188 kB. The boot loader itself is not changed over the air.
+
+To see it work, build the feature `chip-temperature` (one measurement more, `CHIP`) and `faulty` (stops after three seconds, on purpose).
 
 ## Test on the bench
 
@@ -38,9 +50,9 @@ does: run it after a change to the pairing, on either side.
 ## Pairing
 
 1. The person opens **+ Sensor** on the hub's screen, or presses the board's button, and shows the label to the camera.
-2. The hub connects to the address on the label. Bluetooth encrypts the link (LE Secure Connections, no bond kept).
-   A telephone as the hub does without that, as it would ask its owner at every connection: the packets themselves are
-   encrypted (ChaCha20) with a key made for the session. The sensor sees from the proof of step 3 which way the hub wants.
+2. The hub connects to the address on the label, without Bluetooth's own pairing, which took a second and made a telephone ask its owner:
+   the packets themselves are encrypted (ChaCha20) with a key made for the session. The sensor can also use a link that Bluetooth
+   encrypts (LE Secure Connections); it sees from the proof of step 3 which way the hub wants.
 3. The hub proves that it has the label's key, without sending it. The sensor gives nothing before that.
 4. Every packet carries a check made with the session's key, and a number. A false, changed or repeated packet is dropped.
 

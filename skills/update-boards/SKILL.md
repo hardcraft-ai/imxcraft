@@ -14,7 +14,7 @@ description: Send a new version of the programs to boards without a cable - make
 
 ## Each time
 
-1. Commit, run the tests, try it on a bench board with `deploy.sh`.
+1. Commit, run the tests, try it on a bench board with `deploy.sh`. The number of a package, and of what `deploy.sh` brings, is the number of commits, so a package made before is not offered over newer programs from the bench. Take the old package off the server when boards on the bench have moved on without one.
 2. `sh deploy/release.sh DIR/update.key PRODUCT 0.3.0 new.imxup "mitä uutta" "what is new"`. The notes are one line on the screen, about 30 letters.
 3. One board first: `scp new.imxup root@BOARD:/tmp/ && ssh root@BOARD imxcraft-update offer /tmp/new.imxup`. The board asks on its screen.
 4. Then all of them: the file as `PRODUCT.imxup` in the server's `UPDATES` folder. Boards look every quarter of an hour, with the token of `hub-link`.

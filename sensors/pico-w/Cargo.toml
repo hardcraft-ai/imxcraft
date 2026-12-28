@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Its own workspace: another processor. Build here with `cargo build --release`.
+# Its own workspace: another processor. `flash.py` builds, signs and writes.
 [workspace]
+members = ["boot"]
 
 [package]
 name = "pico-w-sensor"
@@ -9,9 +10,18 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[features]
+# programs to change between over the air: the chip's own temperature as well, and one that fails on purpose
+chip-temperature = []
+faulty = []
+
 [dependencies]
+pico-boot = { path = "boot" }
+firmware = { path = "../../crates/firmware" }
+sha2 = { version = "0.10", default-features = false }
+aligned = "0.4"
 sensor-proto = { path = "../../crates/sensor-proto" }
-embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-section-impl"] }
+embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-section-impl", "boot2-none"] }
 embassy-usb = { version = "0.6", default-features = false }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
 embassy-time = "0.5"

@@ -46,6 +46,16 @@ pub fn keys() -> io::Result<(Vec<u8>, Vec<u8>)> {
     Ok((secret.as_ref().to_vec(), public))
 }
 
+/// A program for a sensor or a radio board, signed with the same key: see the crate `firmware`.
+pub fn firmware(out: &str, secret: &[u8], target: &str, version: &str, program: &[u8]) -> io::Result<()> {
+    let key = Ed25519KeyPair::from_pkcs8(secret).map_err(|e| bad(format!("signing key: {e}")))?;
+    let h = firmware::Head::new(target, version, program).ok_or_else(|| bad("--target up to 24 and --version up to 16 letters, digits, - and ."))?;
+    let file = [&h.bytes()[..], key.sign(&h.to_sign()).as_ref(), program].concat();
+    firmware::file(&file, key.public_key().as_ref().try_into().expect("32 bytes")).ok_or_else(|| bad("the file does not open"))?;
+    std::fs::write(out, &file)?;
+    println!("{out}: {target} {version}, {} bytes", file.len()); Ok(())
+}
+
 /// `files`: (name in the package, where it is now).
 pub fn pack(out: impl Write, secret: &[u8], mut m: Manifest, files: &[(String, &Path)]) -> io::Result<Manifest> {
     let key = Ed25519KeyPair::from_pkcs8(secret).map_err(|e| bad(format!("signing key: {e}")))?;

@@ -39,7 +39,7 @@ impl Rest {
 mod tests {
     use super::*;
     use hub_ipc::{Alert, Battery};
-    fn on_battery() -> State { State { battery: Some(Battery { percent: 50, charging: false, minutes_left: None }), ..Default::default() } }
+    fn on_battery() -> State { State { battery: Some(Battery { percent: 50, charging: false, ..Default::default() }), ..Default::default() } }
     fn alarm(phase: &str) -> State { State { alerts: vec![Alert { id: 1, text: Default::default(), priority: "low".into(), technical: false, phase: phase.into(), since_ms: 0 }], ..on_battery() } }
     fn dark() -> Rest { let mut r = Rest::new(60, 300, 0); assert_eq!(r.light(&on_battery(), true, 300_000), Light::Off); r }
 
