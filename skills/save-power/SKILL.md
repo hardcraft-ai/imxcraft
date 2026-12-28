@@ -32,6 +32,18 @@ Measured on one i.MX7Dual instrument with a 3.7" panel, on battery with Wi-Fi on
 
 Drawing the picture cost 7 mW, the second core nothing measurable. Measure your own board one step at a time, 25 s to settle and 30 s to average.
 
+## Radio
+
+A Wi-Fi chip in power save sleeps only between packets, and wakes for each one. Count before guessing: `/proc/interrupts` (the chip's line and its SDIO host)
+and `/sys/class/net/wlan0/statistics/tx_packets` over 10 s, once as it is and once with each of your own senders stopped.
+
+Measured on the same instrument: `hub-link` passed 61 lines a second to the server, one packet each, and the chip's power-save timeout was 16 ms, so
+the radio never slept (73 interrupts a second from the chip, 314 from its SDIO host; 9 and 49 with the service stopped). Now the server tells in its
+ping whether a page is open, and with none the lines go in one burst a second: 23 and 103 interrupts a second, nothing left out.
+What that is in milliwatts has to be measured on battery; the whole Wi-Fi was 100 mW of 500 here.
+
+The same goes for anything periodic of your own: gather, then send. Latency is worth paying for only while somebody looks.
+
 ## Clock scaling
 
 1. `ls /sys/devices/system/cpu/cpufreq/`. Empty on i.MX7 or i.MX6ULL usually means that `cpu-supply` is missing.

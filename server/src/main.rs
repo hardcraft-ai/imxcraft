@@ -95,6 +95,8 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     let (mut to, mut from) = ws.split();
     let (started, mut beat) = (Instant::now(), tokio::time::interval(Duration::from_secs(2)));
     let (mut heard, mut ask) = (Instant::now(), true);
+    // The last byte of a ping tells the board whether a page is open on it. With none it may send in bursts and let its radio sleep.
+    let (mut look, mut watched) = (tokio::time::interval(Duration::from_millis(250)), None::<bool>);
     let (answer, mut answers) = tokio::sync::mpsc::channel::<String>(8); // about tags, from the database
     let mut down = b.down.subscribe();
     let (mut others, mut asked) = (app.between.subscribe(), VecDeque::<Instant>::new());
@@ -106,8 +108,10 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                 heard = Instant::now();
                 // asked right after the board has sent something: a moment later its Wi-Fi may sleep, and the answer would tell of that
                 if std::mem::take(&mut ask) {
-                    let t = (started.elapsed().as_micros() as u64).to_be_bytes();
-                    if to.send(Message::Ping(Bytes::copy_from_slice(&t))).await.is_err() { break; }
+                    let w = b.out.receiver_count() > 0;
+                    watched = Some(w);
+                    let t = [&(started.elapsed().as_micros() as u64).to_be_bytes()[..], &[w as u8]].concat();
+                    if to.send(Message::Ping(Bytes::from(t))).await.is_err() { break; }
                 }
                 match m {
                     Some(Ok(Message::Text(t))) => {
@@ -152,7 +156,8 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                         }
                         book.take(what);
                     }
-                    Some(Ok(Message::Pong(p))) => if let Ok(us) = p.as_ref().try_into().map(u64::from_be_bytes) {
+                    // a board's answer to the short ping below has no time in it
+                    Some(Ok(Message::Pong(p))) => if let Some(us) = p.as_ref().first_chunk::<8>().map(|t| u64::from_be_bytes(*t)) {
                         let rtt = (started.elapsed().as_micros() as u64).saturating_sub(us) as f32 / 1_000.0;
                         b.now.lock().unwrap().rtt_ms = Some(rtt);
                         book.rtt(rtt);
@@ -169,6 +174,14 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
             _ = beat.tick() => {
                 if heard.elapsed() > Duration::from_secs(8) { break; }
                 ask = true;
+            }
+            // a page opened or the last one closed: told at once, and not timed, since the board's radio may be asleep
+            _ = look.tick() => {
+                let w = b.out.receiver_count() > 0;
+                if watched.is_some_and(|told| told != w) {
+                    watched = Some(w);
+                    if to.send(Message::Ping(Bytes::copy_from_slice(&[w as u8]))).await.is_err() { break; }
+                }
             }
         }
     }

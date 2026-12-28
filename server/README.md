@@ -5,6 +5,9 @@ A board's screen live in a browser, and what it measured in PostgreSQL. A techno
     board: hub-link  -- wss /ingest, its own token -->  hub-server  -- wss /live -->  browsers: the screen, drawn by the board's own code
                                                              '------- TLS -------->  PostgreSQL + TimescaleDB
 
+- **Bursts while nobody watches.** The last byte of the server's ping tells a board whether a page is open on it. With none, `hub-link`
+  sends what it has once a second, so that the board's radio sleeps in between; a page that opens gets the last five seconds at once and the
+  board is told within a quarter of a second. Nothing is left out either way. A board or a phone that does not read the byte sends as before.
 - **As it is now.** A message goes to the browsers the moment it comes. The database is written on the side, in batches of a second, and a slow
   browser or network loses messages instead of falling behind. The page shows the measured network delay.
 - **The same picture.** `crates/monitor-web` is `monitor-ui` compiled to WebAssembly: a change to the screen changes both.
