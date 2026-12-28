@@ -12,6 +12,8 @@ A board's screen live in a browser, and what it measured in PostgreSQL. A techno
   browser or network loses messages instead of falling behind. The page shows the measured network delay.
 - **The same picture.** `crates/monitor-web` is `monitor-ui` compiled to WebAssembly: a change to the screen changes both.
 - **Alarms stay at the board.** Browsers cannot acknowledge, silence or set a limit; the server has no such message.
+- **The alarm lamp is on the page.** A bar above the picture shows what the board's state says of its lamp: red, yellow or cyan, flashing
+  at the pace of the screen, and the same in words. A board that has a lamp can follow the same two fields of the state.
 - **Boards call out.** A board needs no open port. It has a token of its own; the server knows only its SHA-256.
 - **Sign-in is the web server's.** hub-server serves the page only to `FRONT`, which must set `X-Authentik-Username` for whoever has signed in
   and clear what the browser sent. `/ingest` goes past the sign-in: the token is checked here.

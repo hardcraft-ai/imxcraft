@@ -25,8 +25,10 @@ function state(h) {
   const around = [...SENSORS.map(s => { const d = at(s.at(t)), o = HUBS.find(x => x.name === s.hub); return { sensor: true, id: s.id, name: '', dbm: d, distance: word(d), heard_s: 0, mine: s.hub === h.name, usage: o ? 'in_use' : 'free', hub: o?.id, hub_name: o?.name, hub_dbm: o ? dbm(o.at, s.at(t)) : null, since_s: secs(s) }; }),
     ...HUBS.filter(o => o !== h && !o.off).map(o => { const d = at(o.at); return { sensor: false, id: o.id, name: o.name, dbm: d, distance: word(d), heard_s: 0, sensors: own(o).length, battery: 70 }; })];
   const label = { fi: 'Valoisuus', en: 'Light' }, lux = 200 + 60 * Math.sin(t / 3), sim = !mine.length;
+  // the second hub's alarm lamp goes through what a lamp can show, eight seconds each
+  const lamp = h === HUBS[1] ? Math.floor(t / 8) % 4 : 0;
   return { t: 'state', now_ms: Date.now() - start + 1000, mono_ms: 0, source: sim ? 'sim' : 'live', source_version: 'try', hub_version: '0', scenario: sim ? 'stable' : null, link: true, sweep: { fi: '6 s', en: '6 s' }, traces: [{ kind: 'light', label }],
-    values: [{ name: 'LUX', unit: 'lx', show: 'lx', mdc: null, label, decimals: 0, place: 'main', tint: 0xf0c060, status: 'valid', value: lux, age_ms: null, low: null, high: null }], alerts: [], sound: null, lamp: null, lamp_flashing: false, audio_pause_left_s: null,
+    values: [{ name: 'LUX', unit: 'lx', show: 'lx', mdc: null, label, decimals: 0, place: 'main', tint: 0xf0c060, status: 'valid', value: lux, age_ms: null, low: null, high: null }], alerts: [], sound: null, lamp: [null, 'low', 'medium', 'high'][lamp], lamp_flashing: lamp > 1, audio_pause_left_s: null,
     battery: { percent: 41, charging: !h.phone, minutes_full: h.phone ? null : 127, minutes_left: 300 }, wifi: { connected: true, dbm: -58 }, sensors: mine.map((s, i) => ({ id: s.id, dbm: at(s.at(t)), sent: 1000, lost: 3, link: true, given_up: false, gives: i ? [] : ['LUX', '~light'] })), around, remote: h.phone ? ['pair', 'release', 'show'] : ['pair', 'release', 'camera', 'close', 'show', 'update', 'restart', 'log'] };
 }
 for (let i = 0; i < 50; i++) try { await fetch(`http://127.0.0.1:${inner}/healthz`); break; } catch { await new Promise(r => setTimeout(r, 100)); }
