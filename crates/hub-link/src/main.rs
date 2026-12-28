@@ -3,6 +3,7 @@
 //! wss://example.org/ingest, and IMX_TOKEN this board's own secret there. What the server sends is not acted on here: short lines go
 //! to sensor-link's `handover.sock`, which believes them only with a proof made from the sensor's label.
 //! What is measured while the network is away is not sent afterwards: the screen on the board is the one that counts.
+mod quantum;
 use std::{io::{ErrorKind, Read, Write}, net::TcpStream, os::{fd::{AsRawFd, RawFd}, unix::net::UnixStream}, time::{Duration, Instant}};
 use tungstenite::{Error, Message, WebSocket, client::IntoClientRequest, protocol::WebSocketConfig, stream::MaybeTlsStream};
 
@@ -62,8 +63,9 @@ fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std
     }
 }
 
-#[allow(deprecated)] // ring has no post-quantum key exchange, but it builds for Armv7 with nothing but clang
-fn cryptography() { let _ = rustls::crypto::ring::default_provider().install_default(); }
+fn cryptography() { let _ = quantum::provider().install_default(); }
+/// How the key was agreed on: to be seen in the log, as a server may not know the newest way.
+fn agreed(s: &MaybeTlsStream<TcpStream>) -> String { match s { MaybeTlsStream::Rustls(t) => t.conn.negotiated_key_exchange_group().map_or("?".into(), |g| format!("{:?}", g.name())), _ => "no encryption".into() } }
 
 fn main() {
     let get = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n} is not set"));
@@ -78,7 +80,7 @@ fn main() {
             let (mut ws, _) = tungstenite::client::connect_with_config(q, Some(config), 0)?;
             tcp(ws.get_ref()).set_nodelay(true)?;
             tcp(ws.get_ref()).set_nonblocking(true)?;
-            eprintln!("connected");
+            eprintln!("connected, {}", agreed(ws.get_ref()));
             pass(&mut ws)
         })();
         // the same trouble is told once

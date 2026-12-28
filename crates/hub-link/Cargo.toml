@@ -8,6 +8,7 @@ description = "Sends what the hub shows to a server, for a live copy of the scre
 
 [dependencies]
 libc = "0.2"
+ml-kem = { version = "0.3.8", default-features = false, features = ["getrandom", "zeroize"] }
 # tungstenite leaves the choice of the cryptography to the program
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }

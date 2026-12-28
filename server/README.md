@@ -56,6 +56,13 @@ Measured on an i.MX 7Dual with a Pico W sensor (a power cut of the sensor, three
 A sensor that is lost is looked for three minutes (`sensor-link --search`). Then it is let go, the alarm stays, and the person shows a label to the
 camera: the same sensor or another. Four sensors fit at a time.
 
+## Against a quantum computer
+
+What a hub sends goes with TLS 1.3 and X25519MLKEM768 when the server knows it (nginx with OpenSSL 3.5 does): traffic that somebody keeps today is
+not opened later either. `journalctl -u hub-link` tells what was agreed on. ML-KEM comes from RustCrypto and has had no independent review; X25519
+is in the same key. The link to a sensor uses only keys that both ends have from the label (HMAC-SHA256, ChaCha20). **Not** safe that way: the
+signatures of updates and sensor programs (Ed25519), and the server's certificate. They matter only once such a computer exists.
+
 ## Handover
 
 A hub's battery is running out: show the sensor's label to another hub. It asks through the server who holds the sensor, the holder checks the
