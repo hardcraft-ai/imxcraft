@@ -67,7 +67,7 @@ drivers and programs run, and idle load and interrupts stayed where they were.
 | board's `lean-files/` | copied over the lean root, for settings that differ from the whole image |
 | `lean.sh` | runs inside the finished image and makes the root; also runs on a board with the whole Debian |
 | `pack.sh` | the root as an ext4 image, without root rights |
-| `swap.sh` | on a running board: the lean root in the place of the one that runs, over the network |
+| `swap.sh` | on a running board: the lean root in the place of the one that runs, over the network; `--back` puts the one before in place again. Tried from the whole Debian and from one lean root to the next: the board answers again 35 s later, with the same SSH key |
 
 The build gives `NAME-lean-rootfs.img`, `NAME-lean-root.tar` (for `swap.sh`), `NAME-lean-packages.txt` and `NAME-lean-sbom.cdx.json`
 (CycloneDX: every Debian package with a file in the root, with version and source).
