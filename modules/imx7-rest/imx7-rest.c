@@ -15,6 +15,10 @@
  * module makes itself a supplier of the CSI-2 receiver (a device link with runtime PM), so the kernel wakes it just before the
  * receiver whenever a program starts the camera, and lets it rest when the camera stops: AXI is at full speed in between.
  *
+ * **USB needs them all.** With a cable to a computer, main AXI and AHB both at 24 MHz, 20 MB over USB hung the whole chip within
+ * seconds, until its watchdog. So the module is a supplier of the USB controllers in the same way, and nothing rests while one of
+ * them runs. Without a cable they sleep, and a board with one gets its power from it.
+ *
  * The memory controller is also told to put the memory into self-refresh and power-down by itself whenever nothing has used it for
  * a few microseconds, and to stop the memory's clock meanwhile. The boot loader leaves that off; its PSCI code switches self-refresh
  * on at the first wake from suspend.
@@ -33,6 +37,7 @@
  *   echo 0 > /sys/kernel/imx7_rest/rest     as they were when the module was loaded
  *   cat /sys/kernel/imx7_rest/lit           1: a display is on (write it when the module cannot know)
  *   cat /sys/kernel/imx7_rest/camera        1: a camera's receiver runs, main AXI is at full speed
+ *   cat /sys/kernel/imx7_rest/usb           1: a USB controller runs, nothing rests
  *   modprobe imx7-rest rest=1               rest from the start
  *   modprobe imx7-rest axi_div=8            main AXI at an eighth while a display is on (default 4)
  *   modprobe imx7-rest ddr=0                the clocks only (ddr=3: the memory rests, but its clock runs on)
@@ -65,6 +70,7 @@ static bool slow;		/* AHB from the oscillator, the memory resting by itself */
 static bool rest;		/* asked for */
 static bool lit = true;		/* a display is on */
 static bool camera;		/* a camera's receiver runs */
+static bool usb;		/* a USB controller runs */
 static bool asleep;		/* inside a suspend, between the devices going down and coming up */
 static unsigned int axi_div = 4;
 /*
@@ -79,6 +85,8 @@ static void __iomem *ddrc;
 static u32 pwrctl;
 static DEFINE_MUTEX(lock);
 static struct kobject *dir;
+/* two devices of the module's own: the supplier of the camera's receiver, and that of the USB controllers */
+static struct platform_device *rest_dev, *usb_dev;
 
 /* CCM_ANALOG: the PLLs that Linux powers down by itself when nothing uses them, and the bit that takes them out of its hands */
 static struct regmap *anatop;
@@ -145,8 +153,8 @@ static int ahb_to(bool slow)
  */
 static int apply(void)
 {
-	bool to_slow = asleep || rest;
-	int to = asleep ? OSC : !rest || camera ? FULL : lit ? DIVIDED : OSC;
+	bool to_slow = asleep || (rest && !usb);
+	int to = asleep ? OSC : !to_slow || camera ? FULL : lit ? DIVIDED : OSC;
 	int r;
 
 	if (slow && !to_slow) {
@@ -192,6 +200,8 @@ static struct notifier_block woke_nb = { .notifier_call = woke };
  */
 static int rest_late(struct device *dev)
 {
+	if (dev != &rest_dev->dev)
+		return 0;
 	mutex_lock(&lock);
 	asleep = true;
 	if (apply())
@@ -202,6 +212,8 @@ static int rest_late(struct device *dev)
 
 static int rest_early(struct device *dev)
 {
+	if (dev != &rest_dev->dev)
+		return 0;
 	mutex_lock(&lock);
 	asleep = false;
 	if (apply())
@@ -211,35 +223,37 @@ static int rest_early(struct device *dev)
 }
 
 /*
- * Runtime PM of the module's own device says whether a camera runs: the device is a supplier of the camera's receiver, so the
- * kernel resumes it before the receiver and suspends it after.
+ * Runtime PM of the module's own devices says whether a camera or USB runs: the devices are suppliers, so the kernel resumes them
+ * before the receiver or the controller and suspends them after.
  */
-static int rest_camera(struct device *dev, bool on)
+static int rest_needed(struct device *dev, bool on)
 {
 	mutex_lock(&lock);
-	camera = on;
+	if (usb_dev && dev == &usb_dev->dev)
+		usb = on;
+	else
+		camera = on;
 	if (apply())
-		dev_warn(dev, on ? "main AXI stays slow: the camera's pictures will be broken\n" : "main AXI stays fast\n");
+		dev_warn(dev, on ? "the buses stay slow: a camera's pictures will be broken, USB may hang\n" : "the buses stay fast\n");
 	mutex_unlock(&lock);
 	return 0;
 }
 
-static int rest_camera_on(struct device *dev)
+static int rest_needed_on(struct device *dev)
 {
-	return rest_camera(dev, true);
+	return rest_needed(dev, true);
 }
 
-static int rest_camera_off(struct device *dev)
+static int rest_needed_off(struct device *dev)
 {
-	return rest_camera(dev, false);
+	return rest_needed(dev, false);
 }
 
 static const struct dev_pm_ops rest_pm = {
 	LATE_SYSTEM_SLEEP_PM_OPS(rest_late, rest_early)
-	RUNTIME_PM_OPS(rest_camera_off, rest_camera_on, NULL)
+	RUNTIME_PM_OPS(rest_needed_off, rest_needed_on, NULL)
 };
 static struct platform_driver rest_driver = { .driver = { .name = "imx7-rest", .pm = pm_ptr(&rest_pm) } };
-static struct platform_device *rest_dev;
 static struct device *camera_dev;	/* the MIPI CSI-2 receiver, if the board has one */
 static struct device_link *camera_link;
 
@@ -266,6 +280,47 @@ static void camera_lose(void)
 	pm_runtime_disable(&rest_dev->dev);
 	if (camera_dev)
 		put_device(camera_dev);
+}
+
+static struct device *usb_devs[3];		/* the i.MX 7Dual has three controllers */
+static struct device_link *usb_links[3];
+
+static void usb_find(void)
+{
+	struct device_node *np;
+	int n = 0;
+
+	pm_runtime_enable(&usb_dev->dev);
+	for_each_compatible_node(np, NULL, "fsl,imx7d-usb") {
+		struct platform_device *p = of_device_is_available(np) ? of_find_device_by_node(np) : NULL;
+
+		if (!p)
+			continue;
+		if (n == ARRAY_SIZE(usb_devs)) {
+			put_device(&p->dev);
+			of_node_put(np);
+			break;
+		}
+		usb_devs[n] = &p->dev;
+		usb_links[n] = device_link_add(&p->dev, &usb_dev->dev, DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME |
+					       (pm_runtime_active(&p->dev) ? DL_FLAG_RPM_ACTIVE : 0));
+		if (!usb_links[n])
+			dev_warn(&usb_dev->dev, "no link to %s: do not use it at rest\n", dev_name(&p->dev));
+		n++;
+	}
+}
+
+static void usb_lose(void)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(usb_devs); i++) {
+		if (usb_links[i])
+			device_link_remove(usb_devs[i], &usb_dev->dev);
+		if (usb_devs[i])
+			put_device(usb_devs[i]);
+	}
+	pm_runtime_disable(&usb_dev->dev);
 }
 
 /* A frame buffer was blanked or lit. Lighting it tells here after the display has started: its first picture may be lost. */
@@ -328,10 +383,16 @@ static ssize_t camera_show(struct kobject *k, struct kobj_attribute *a, char *bu
 	return sysfs_emit(buf, "%d\n", camera);
 }
 
+static ssize_t usb_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", usb);
+}
+
 static struct kobj_attribute rest_attr = __ATTR_RW(rest);
 static struct kobj_attribute lit_attr = __ATTR_RW(lit);
 static struct kobj_attribute camera_attr = __ATTR_RO(camera);
-static struct attribute *attrs[] = { &rest_attr.attr, &lit_attr.attr, &camera_attr.attr, NULL };
+static struct kobj_attribute usb_attr = __ATTR_RO(usb);
+static struct attribute *attrs[] = { &rest_attr.attr, &lit_attr.attr, &camera_attr.attr, &usb_attr.attr, NULL };
 static const struct attribute_group group = { .attrs = attrs };
 
 static struct clk *get(struct device_node *np, unsigned int id)
@@ -410,10 +471,16 @@ static int __init imx7_rest_init(void)
 		r = PTR_ERR(rest_dev);
 		goto out_driver;
 	}
+	usb_dev = platform_device_register_simple("imx7-rest", 1, NULL, 0);
+	if (IS_ERR(usb_dev)) {
+		r = PTR_ERR(usb_dev);
+		usb_dev = NULL;
+		goto out_dev;
+	}
 	dir = kobject_create_and_add("imx7_rest", kernel_kobj);
 	if (!dir) {
 		r = -ENOMEM;
-		goto out_dev;
+		goto out_usb;
 	}
 	r = sysfs_create_group(dir, &group);
 	if (r)
@@ -425,19 +492,24 @@ static int __init imx7_rest_init(void)
 	if (r)
 		goto out_pm;
 	camera_find();
-	pr_info("imx7_rest: main AXI at full speed while %s runs\n", camera_link ? dev_name(camera_dev) : "nothing (no camera receiver)");
+	usb_find();
+	pr_info("imx7_rest: main AXI at full speed while %s runs, no rest while USB runs (%s now)\n",
+		camera_link ? dev_name(camera_dev) : "nothing (no camera receiver)", usb ? "it does" : "it does not");
 	mutex_lock(&lock);
 	rest = asked;
 	r = apply();
 	mutex_unlock(&lock);
 	if (!r)
 		return 0;
+	usb_lose();
 	camera_lose();
 	fb_unregister_client(&blanked_nb);
 out_pm:
 	unregister_pm_notifier(&woke_nb);
 out_dir:
 	kobject_put(dir);
+out_usb:
+	platform_device_unregister(usb_dev);
 out_dev:
 	platform_device_unregister(rest_dev);
 out_driver:
@@ -451,18 +523,20 @@ out:
 
 static void __exit imx7_rest_exit(void)
 {
-	camera_lose();
-	fb_unregister_client(&blanked_nb);
-	unregister_pm_notifier(&woke_nb);
 	kobject_put(dir);
-	platform_device_unregister(rest_dev);
-	platform_driver_unregister(&rest_driver);
+	/* fast first: the links go while USB may be running */
 	mutex_lock(&lock);
 	rest = false;
 	asleep = false;
-	camera = false;
 	apply();
 	mutex_unlock(&lock);
+	usb_lose();
+	camera_lose();
+	fb_unregister_client(&blanked_nb);
+	unregister_pm_notifier(&woke_nb);
+	platform_device_unregister(usb_dev);
+	platform_device_unregister(rest_dev);
+	platform_driver_unregister(&rest_driver);
 	if (ddrc)
 		iounmap(ddrc);
 	put_all();
