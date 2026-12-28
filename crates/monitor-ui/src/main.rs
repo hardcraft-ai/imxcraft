@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! monitor-ui [--lang fi|en] [--fb /dev/fb0] [--dim-after 60] [--off-after 300] – seconds without a touch, 0 = never
+//! monitor-ui [--lang fi|en] [--fb /dev/fb0] [--dim-after 60] [--off-after 300] [--bare-off-after 20] – seconds without a touch, 0 = never; `bare`: no sensor
 //! monitor-ui --render STATE.json OUT.ppm [--lang fi|en] – one picture without a display or a hub
 use hub_ipc::{FromHub, PairRequest, PairState, Peer, State, ToHub};
 mod light;
@@ -29,7 +29,7 @@ fn main() {
     };
     let mut touch = TouchPanel::find();
     let seconds = |n: &str, d: u64| opt(n).map_or(d, |v| v.parse().expect("seconds"));
-    let (mut rest, mut lamp) = (Rest::new(seconds("--dim-after", 60), seconds("--off-after", 300), monotonic_ms()), Backlight::find());
+    let (mut rest, mut lamp) = (Rest::new(seconds("--dim-after", 60), seconds("--off-after", 300), seconds("--bare-off-after", 20), monotonic_ms()), Backlight::find());
     let mut lit = Light::Full;
     screen.power(true);
     if let Some(l) = &lamp { l.full(); }

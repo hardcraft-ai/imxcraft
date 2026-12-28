@@ -22,8 +22,8 @@ i = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "cli
 check("handshake", "instructions" in i, i["protocolVersion"]); rpc("notifications/initialized", note=True)
 tools = [t["name"] for t in rpc("tools/list")["result"]["tools"]]
 check("no tool can touch an alarm", not [t for t in tools if any(w in t for w in ("silence", "pause", "acknowledge", "limit"))], tools)
-first = json.loads(call("get_values")[1]["text"])["values"][0]["name"]
-for t, a in [("get_values", {}), ("list_alerts", {}), ("explain_alarm_rule", {"id": 2}), ("get_trend", {"name": first, "seconds": 60}), ("get_device_status", {}), ("list_scenarios", {}), ("show_text", {"model": "mcp-check", "text": "Yhteys toimii. Testiteksti poistuu itsestään."}), ("highlight_control", {"control": "pause_audio"}), ("get_proposal", {})]:
+values = json.loads(call("get_values")[1]["text"])["values"]; first = values[0]["name"] if values else ""  # none without a sensor
+for t, a in [("get_values", {}), ("list_alerts", {}), ("explain_alarm_rule", {"id": 2}), *([("get_trend", {"name": first, "seconds": 60})] if first else []), ("get_device_status", {}), ("list_scenarios", {}), ("show_text", {"model": "mcp-check", "text": "Yhteys toimii. Testiteksti poistuu itsestään."}), ("highlight_control", {"control": "pause_audio"}), ("get_proposal", {})]:
     e, c = call(t, **a); check(t, not e, c.get("text"))
 e, c = call("take_screenshot"); check("take_screenshot", not e and c["type"] == "image", c.get("mimeType", c))
 if not e: open("/tmp/mcp-check.png", "wb").write(base64.b64decode(c["data"]))

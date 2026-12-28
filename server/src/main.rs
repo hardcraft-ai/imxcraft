@@ -97,6 +97,8 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
     let (mut heard, mut ask) = (Instant::now(), true);
     // The last byte of a ping tells the board whether a page is open on it. With none it may send in bursts and let its radio sleep.
     let (mut look, mut watched) = (tokio::time::interval(Duration::from_millis(250)), None::<bool>);
+    // A hub without a sensor speaks every half a minute, and is asked only then: its radio is to sleep.
+    let mut resting = false;
     let (answer, mut answers) = tokio::sync::mpsc::channel::<String>(8); // about tags, from the database
     let mut down = b.down.subscribe();
     let (mut others, mut asked) = (app.between.subscribe(), VecDeque::<Instant>::new());
@@ -146,6 +148,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
                         };
                         if matches!(what, FromHub::Past { .. }) { book.take(what); continue; }
                         if !matches!(what, FromHub::State(_) | FromHub::Wave { .. }) { continue; }
+                        if let FromHub::State(s) = &what { resting = s.source == "none" && s.alerts.is_empty(); }
                         let _ = b.out.send(line.clone()); // to the browsers before anything else
                         {
                             let mut n = b.now.lock().unwrap();
@@ -172,7 +175,7 @@ async fn board(app: Arc<App>, name: String, ws: WebSocket) {
             // a slow board misses old ones, which are of no use any more
             l = others.recv() => if let Ok((who, l)) = l && who != name && to.send(Message::Text(l.as_ref().into())).await.is_err() { break; },
             _ = beat.tick() => {
-                if heard.elapsed() > Duration::from_secs(8) { break; }
+                if heard.elapsed() > Duration::from_secs(if resting { 75 } else { 8 }) { break; }
                 ask = true;
             }
             // a page opened or the last one closed: told at once, and not timed, since the board's radio may be asleep

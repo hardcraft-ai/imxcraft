@@ -46,7 +46,7 @@ impl Trace {
 }
 /// What must not stay on the screen when the hub is silent.
 pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.around.clear(); last.update = last.update.take().filter(|u| u.phase.busy()); last.agent.text = None; last.agent.proposal = None; }
-pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
+pub fn covers(last: &State) -> bool { last.source == "none" || last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
 
 /// What stands at a place of the screen.
 fn reading(s: &State, place: &str, fi: bool) -> Reading {
@@ -303,6 +303,19 @@ mod tests {
         }
         let ask = AgentView { proposal: Some(Proposal { id: 1, text: "Ovi avattiin".into() }), ..Default::default() };
         assert!(render(&State { update: u(UpdatePhase::Available, None), ..state(None, ask.clone()) }, true).ram == render(&state(None, ask), true).ram);
+    }
+    #[test] fn without_a_sensor_the_screen_tells_how_to_bring_one() {
+        for fi in [true, false] {
+            let bare = State { source: "none".into(), scenario: None, scenario_name: None, battery: Some(hub_ipc::Battery { percent: 73, charging: false, minutes_left: Some(900), minutes_full: None }), wifi: Some(hub_ipc::Wifi { connected: true, dbm: Some(-52) }), ..state(None, AgentView::default()) };
+            let q = render(&bare, fi);
+            if let Ok(p) = std::env::var("PICTURES") { q.save_ppm(&format!("{p}/no-sensor-{}.ppm", if fi { "fi" } else { "en" })).unwrap(); }
+            // no number of an earlier sensor shows through, whatever the values say
+            let mut other = bare.clone(); other.values[0].value = Some(12.0);
+            assert!(q.ram[228 * 480..648 * 480] == render(&other, fi).ram[228 * 480..648 * 480] && covers(&bare));
+            // the device's own words, an alarm and a hub that is silent are seen all the same
+            assert!(render(&State { notice: Some("x".into()), ..bare.clone() }, fi).ram != q.ram);
+            assert!(render(&State { alerts: state(Some(("high", "active")), AgentView::default()).alerts, ..bare }, fi).ram[130 * 480..226 * 480] != q.ram[130 * 480..226 * 480]);
+        }
     }
     #[test] fn a_fourth_value_takes_a_place_of_its_own() {
         let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("left", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(Value { number: 2, ..value("fourth", v, how) }); } render(&s, true) };

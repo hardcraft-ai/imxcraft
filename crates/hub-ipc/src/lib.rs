@@ -61,7 +61,7 @@ pub struct Proposal { pub id: u32, pub text: String }
 pub struct State {
     /// Hub time, and the same moment on `CLOCK_MONOTONIC`.
     pub now_ms: u64, pub mono_ms: u64,
-    /// `sim`, `replay` or `live`; set by the source, never by a user interface (MOD-04).
+    /// `sim`, `replay`, `live` or, without a sensor, `none`; set by the source, never by a user interface (MOD-04).
     pub source: String, pub source_version: String, pub hub_version: String,
     pub scenario: Option<String>, pub link: bool,
     #[serde(default)] pub scenario_name: Option<Text>,
@@ -75,7 +75,7 @@ pub struct State {
     #[serde(default)] pub battery: Option<Battery>,
     /// None when the board has no wireless interface or it did not answer within 10 s.
     #[serde(default)] pub wifi: Option<Wifi>,
-    /// The wireless sensors in use and how each is heard; none with the simulator.
+    /// The wireless sensors in use and how each is heard.
     #[serde(default)] pub sensors: Vec<Sensor>,
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
@@ -120,7 +120,7 @@ pub enum ToHub {
     // person at the device
     Alive, Acknowledge { id: u16 }, PauseAudio, ResumeAudio,
     AgentEnabled { on: bool }, DismissText, Decide { id: u32, accept: bool }, ShotDone,
-    /// Back from a sensor to the simulator, when hubd runs with `--source auto`.
+    /// The person has let the sensors go: back to a hub without them, or to the simulator when hubd runs with `--source auto`.
     UseSimulator,
     /// The next scenario of the simulator.
     NextScenario,

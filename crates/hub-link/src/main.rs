@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! hub-link – passes hubd's `view.sock` on over a WebSocket, line by line as it comes while somebody watches, once a second
-//! when nobody does. IMX_URL is the server, for example
+//! when nobody does, and hardly at all while the hub has no sensor and rests. IMX_URL is the server, for example
 //! wss://example.org/ingest, and IMX_TOKEN this board's own secret there. What the server sends is not acted on here: short lines go
 //! to sensor-link's `handover.sock`, which believes them only with a proof made from the sensor's label.
 //! What is measured while the network is away is not sent afterwards: the screen on the board is the one that counts.
@@ -21,6 +21,18 @@ const LONGEST: usize = 512;
 /// With no page open at the server (the last byte of its ping says so) the lines go in one burst this often, and the radio
 /// sleeps in between: a line every 16 ms kept a Wi-Fi chip awake for good, a tenth of a watt on a board that runs on a battery.
 const QUIET: Duration = Duration::from_millis(1_000);
+/// A hub without a sensor has nothing to tell: its newest state goes this often, for the server to know that it is there, and more
+/// often while somebody looks. The server's ping comes after what the hub sends, so the network is as quiet the other way.
+const REST: Duration = Duration::from_secs(30);
+const REST_WATCHED: Duration = Duration::from_secs(2);
+/// The server is taken for gone after this long without a word from it.
+const SILENT: Duration = Duration::from_secs(8);
+const SILENT_AT_REST: Duration = Duration::from_secs(75);
+fn is_state(l: &str) -> bool { l.starts_with(r#"{"t":"state""#) }
+/// No sensor and no alarm.
+fn rests(state: &str) -> bool { state.contains(r#""source":"none""#) && state.contains(r#""alerts":[]"#) }
+/// How long what has come may wait before it is sent.
+fn wait(resting: bool, watched: bool) -> Duration { match (resting, watched) { (true, false) => REST, (true, true) => REST_WATCHED, (false, true) => Duration::ZERO, (false, false) => QUIET } }
 
 fn tcp(s: &MaybeTlsStream<TcpStream>) -> &TcpStream { match s { MaybeTlsStream::Plain(t) => t, MaybeTlsStream::Rustls(t) => &t.sock, _ => unreachable!("no other TLS is built in") } }
 /// A negative descriptor is never ready.
@@ -52,16 +64,26 @@ fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std
     let (mut heard, mut left_out, mut waiting) = (Instant::now(), 0u32, false);
     // somebody watches until the server says otherwise: an older server never says
     let (mut watched, mut sent, mut kept) = (true, Instant::now(), Vec::<String>::new());
-    let mut told = None::<Instant>;
+    let (mut told, mut resting) = (None::<Instant>, false);
     loop {
         if aside.is_none() && tried.elapsed() > Duration::from_secs(2) { (aside, tried) = (Lines::open(HANDOVER).ok(), Instant::now()); }
-        let [from_hub, _, from_aside] = ready([(hub, libc::POLLIN), (net, libc::POLLIN | if waiting { libc::POLLOUT } else { 0 }), (aside.as_ref().map_or(-1, |a| a.from.as_raw_fd()), libc::POLLIN)], if kept.is_empty() { 1_000 } else { QUIET.saturating_sub(sent.elapsed()).as_millis() as i32 });
+        let [from_hub, _, from_aside] = ready([(hub, libc::POLLIN), (net, libc::POLLIN | if waiting { libc::POLLOUT } else { 0 }), (aside.as_ref().map_or(-1, |a| a.from.as_raw_fd()), libc::POLLIN)], if kept.is_empty() { 1_000 } else { wait(resting, watched).saturating_sub(sent.elapsed()).as_millis().min(1_000) as i32 });
         if from_aside && let Some(a) = &mut aside { match a.take() {
             Ok(all) => for l in all.into_iter().filter(|l| l.len() <= LONGEST) { match ws.write(Message::text(l)) { Ok(()) | Err(Error::WriteBufferFull(_)) => {} Err(e) => again(e)? } },
             Err(_) => aside = None,
         } }
-        if from_hub { kept.extend(lines.take()?); }
-        if !kept.is_empty() && (watched || sent.elapsed() >= QUIET) {
+        let mut turned = false;
+        if from_hub { for l in lines.take()? {
+            if is_state(&l) {
+                let now = rests(&l);
+                // a sensor came or went: told at once, and the server is listened for as often as it speaks from now on
+                if now != resting { (resting, turned, heard) = (now, true, Instant::now()); }
+                // only the newest state is worth sending
+                if resting { kept.retain(|k| !is_state(k)); }
+            }
+            kept.push(l);
+        } }
+        if !kept.is_empty() && (turned || sent.elapsed() >= wait(resting, watched)) {
             for l in kept.drain(..) { match ws.write(Message::text(l)) { Ok(()) => {} Err(Error::WriteBufferFull(_)) => left_out += 1, Err(e) => again(e)? } }
             sent = Instant::now();
         }
@@ -72,9 +94,9 @@ fn pass(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), Box<dyn std
             if let Message::Ping(p) = &m && let (1 | 9, Some(w)) = (p.len(), p.last()) { watched = *w != 0; }
             if let (Message::Text(t), Some(a)) = (&m, &mut aside) && t.len() <= LONGEST && !t.contains('\n') && a.from.write_all(format!("{t}\n").as_bytes()).is_err() { aside = None; }
         } Err(e) => { again(e)?; break } } }
-        if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) && heard.elapsed() < Duration::from_secs(3) { tell_up(); told = Some(Instant::now()); }
+        if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) && heard.elapsed() < if resting { SILENT_AT_REST } else { Duration::from_secs(3) } { tell_up(); told = Some(Instant::now()); }
         if left_out > 0 && !waiting { eprintln!("slow network: {} messages left out", std::mem::take(&mut left_out)); }
-        if heard.elapsed() > Duration::from_secs(8) { return Err("the server is silent".into()); }
+        if heard.elapsed() > if resting { SILENT_AT_REST } else { SILENT } { return Err("the server is silent".into()); }
     }
 }
 
@@ -107,6 +129,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    /// The words that are looked for are those that hubd writes.
+    #[test] fn a_hub_without_a_sensor_or_an_alarm_rests() {
+        use hub_ipc::{Alert, FromHub, State};
+        let line = |source: &str, alerts| serde_json::to_string(&FromHub::State(State { source: source.into(), alerts, ..Default::default() })).unwrap();
+        let (none, live, alarm) = (line("none", vec![]), line("live", vec![]), line("none", vec![Alert::default()]));
+        assert!([&none, &live, &alarm].iter().all(|l| is_state(l)));
+        assert_eq!([rests(&none), rests(&live), rests(&alarm)], [true, false, false]);
+        assert!(!is_state(&serde_json::to_string(&FromHub::Refused { why: "x".into() }).unwrap()));
+        assert_eq!([wait(true, false), wait(true, true), wait(false, true), wait(false, false)], [REST, REST_WATCHED, Duration::ZERO, QUIET]);
+        assert!(SILENT_AT_REST > 2 * REST && SILENT > 2 * REST_WATCHED);
+    }
     /// Without a chosen provider the first wss:// address ends the program.
     #[allow(deprecated)]
     #[test] fn tls_can_be_set_up() {

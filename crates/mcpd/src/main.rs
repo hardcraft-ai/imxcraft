@@ -75,7 +75,7 @@ type Answer = Result<CallToolResult, rmcp::ErrorData>;
 fn answer(r: Result<Value, String>) -> Answer {
     Ok(match r { Ok(v) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]), Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]) })
 }
-fn source_note(s: &State) -> String { format!("{}, {}", match s.source.as_str() { "sim" => "SIMULATED DATA", "replay" => "RECORDED DATA", _ => "SENSOR DATA of a demo" }, s.banner.en) }
+fn source_note(s: &State) -> String { format!("{}, {}", match s.source.as_str() { "sim" => "SIMULATED DATA", "replay" => "RECORDED DATA", "none" => "NO SENSOR, nothing is measured; demo", _ => "SENSOR DATA of a demo" }, s.banner.en) }
 
 #[tool_router]
 impl Monitor {

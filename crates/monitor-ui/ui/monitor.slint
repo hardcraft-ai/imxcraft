@@ -73,7 +73,7 @@ export component Monitor inherits Window {
 
     Rectangle { y: 0; height: 72px; background: #3b3f5c;
         Text { y: 5px; width: 100%; horizontal-alignment: center; font-size: 26px; color: white;
-            text: root.source == "sim" ? (Tr.fi ? "DEMO – SIMULOITU DATA" : "DEMO – SIMULATED DATA") : root.source == "replay" ? (Tr.fi ? "DEMO – TALLENNETTU DATA" : "DEMO – RECORDED DATA") : (Tr.fi ? "DEMO – ANTURIDATA" : "DEMO – SENSOR DATA"); }
+            text: root.source == "sim" ? (Tr.fi ? "DEMO – SIMULOITU DATA" : "DEMO – SIMULATED DATA") : root.source == "replay" ? (Tr.fi ? "DEMO – TALLENNETTU DATA" : "DEMO – RECORDED DATA") : root.source == "none" ? (Tr.fi ? "DEMO – EI ANTURIA" : "DEMO – NO SENSOR") : (Tr.fi ? "DEMO – ANTURIDATA" : "DEMO – SENSOR DATA"); }
         Text { y: 36px; width: 100%; horizontal-alignment: center; text: root.banner; font-size: 26px; color: white; }
         TouchArea { clicked => { root.next-scenario(); } }
     }
@@ -115,7 +115,7 @@ export component Monitor inherits Window {
                 : (root.phase == "acknowledged" ? (Tr.fi ? "✓ Kuitattu" : "✓ Acknowledged") : root.phase == "latched" ? (Tr.fi ? "Päättyi, kuittaa nähdyksi" : "Ended, confirm as seen") : root.priority == "high" ? (Tr.fi ? "Korkea" : "High") : root.priority == "medium" ? (Tr.fi ? "Keskitaso" : "Medium") : (Tr.fi ? "Matala" : "Low"))
                 + (root.more > 0 ? "  (+" + root.more + ")" : ""); }
     }
-    if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
+    if !root.alarm && root.hub-ok: Small { x: 14px; y: 162px; text: root.source == "none" ? (Tr.fi ? "Mitään ei mitata eikä valvota" : "Nothing is measured or watched") : Tr.fi ? "Ei hälytyksiä" : "No alarms"; }
 
     if !root.four: Tile { x: 0; y: 230px; width: 480px; height: 155px; main: true; r: root.main; }
     if root.four: Half { x: 0; y: 230px; width: 240px; height: 155px; r: root.main; }
@@ -127,6 +127,16 @@ export component Monitor inherits Window {
     TouchArea { x: 0; y: 488px; width: 480px; height: 160px; clicked => { root.pair(true); } }
     Small { x: 330px; y: 489px; text: root.sweep; }
     // y 520–647: trace, drawn outside Slint
+
+    // No sensor: how to bring one, in the place of what it would measure. Texts of the agent, the updater and the device come over it.
+    if root.source == "none" && root.hub-ok: Rectangle { x: 0; y: 228px; width: 480px; height: 420px; background: Ink.paper;
+        Text { y: 14px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "Ei anturia" : "No sensor"; font-size: 40px; font-weight: 700; color: Ink.text; }
+        Small { x: 16px; y: 80px; width: 448px; height: 130px; horizontal-alignment: center; wrap: word-wrap; text: Tr.fi ? "Näytä anturin kortti tai tuo anturi aivan hubin viereen. Näyttö sammuu pian, kosketus herättää." : "Hold the sensor's tag or the sensor itself against the hub. The screen goes dark soon, a touch wakes it."; }
+        Rectangle { x: 60px; y: 236px; width: 360px; height: 150px; border-radius: 14px; border-width: 3px; border-color: Ink.text; background: bring.pressed ? #6b5d4d : #33291f;
+            Text { y: 34px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "+ Anturi" : "+ Sensor"; font-size: 40px; font-weight: 700; color: Ink.text; }
+            Small { y: 92px; width: 100%; horizontal-alignment: center; text: Tr.fi ? "QR-koodi kameralla" : "QR code by camera"; }
+            bring := TouchArea { clicked => { root.pair(true); } } }
+    }
 
     // The agent has only the trace area: values, alarms and buttons stay uncovered (UI-02, AI-13).
     if root.ai-text != "" && root.proposal == "": Rectangle { x: 4px; y: 488px; width: 472px; height: 160px; background: #2b2540; border-color: #a99be8; border-width: 3px; border-radius: 8px;

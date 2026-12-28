@@ -47,13 +47,16 @@ touch, Slint's own display back ends.
 
 ## Demo monitor
 
-`sh deploy/deploy.sh root@board [profile.json]` builds and installs two services. Out of the box it is a greenhouse with simulated air, soil,
+`sh deploy/deploy.sh root@board [profile.json]` builds and installs two services. Out of the box it is a greenhouse with air, soil,
 humidity and light. **What is measured is not in the code:** another profile makes it another instrument, and `hubd --check profile.json` tells
 which alarms its scenarios give and when, on any computer.
 
+- **Without a sensor nothing is measured, and nothing is made up in its place.** The screen says so, goes dark in 20 seconds, and the board sends
+  its server one line in 30 seconds. A touch, a tag or a sensor lights it. To try the monitor without sensors, turn the simulator on:
+  `echo HUBD_SOURCE=auto > /etc/default/hubd; systemctl restart hubd`.
 - `hubd` owns values, limits, alarm engine, alarm sound and log. It runs on without a screen, and raises an alarm if
   the screen stops answering for two seconds.
-- `monitor-ui` shows what `hubd` says and sends touches back. Tap the top banner for the next simulated scenario.
+- `monitor-ui` shows what `hubd` says and sends touches back. With the simulator, tap the top banner for the next scenario.
 - `hubctl state | scenario ID | watch 20 | ack ID` on the board uses an agent's rights: it may read and start
   simulator scenarios; acknowledging is refused.
 
@@ -61,7 +64,7 @@ which alarms its scenarios give and when, on any computer.
 
 `mcpd` is an MCP server that an agent starts over SSH as user `imxagent`; `.mcp.json` is ready for Claude Code (set
 `IMX_BOARD` to the board's address). The agent reads values, trends, alarms and the screen, shows labelled text, points at a
-button, proposes a note that a person decides by touch, and starts simulator scenarios. It cannot silence, pause,
+button, proposes a note that a person decides by touch, and starts scenarios when the simulator is on. It cannot silence, pause,
 acknowledge or change an alarm. Touching the status row switches agents off and on. Every request is in
 `/var/log/imxcraft-alarms.log`.
 
@@ -72,7 +75,7 @@ it does not work. Not while a sensor is paired; the power may go at any moment. 
 
 ## Your own sensors
 
-`hubd --source external` takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.
+`hubd --source sensors` (the service's setting) takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.
 
 Crates: `hub-core` (model and alarm engine, no dependencies), `profile`, `hub-sim` (repeatable measurements), `hub-ipc` (messages),
 `panel` (display, touch, traces). Both services together with everything else on the board: 2.4 % of the two i.MX7

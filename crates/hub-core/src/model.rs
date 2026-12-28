@@ -11,7 +11,8 @@ pub struct Param(pub u8);
 
 /// Where data comes from; set by the source adapter, never by the user interface (MOD-04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source { Sim, Replay, Live }
+pub enum Source { Sim, Replay, Live, /// No sensor: nothing is measured, and nothing is made up in its place.
+    None }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Validity { Valid, Questionable, Invalid, SensorOff }

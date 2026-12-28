@@ -45,7 +45,8 @@ impl View {
     /// Draws the picture of this moment. Give the viewer's own clock.
     pub fn frame(&mut self, ms: f64, hour: i32, minute: i32) {
         let mono = BASE + ms as u64;
-        let ok = self.heard != 0 && mono - self.heard < 1_500;
+        // a hub without a sensor speaks seldom
+        let ok = self.heard != 0 && mono - self.heard < if self.last.source == "none" { 12_000 } else { 1_500 };
         if !ok { silent(&mut self.last); }
         self.ui.set_hub_ok(ok);
         show(&self.ui, &self.last, mono, (hour, minute), self.fi);
