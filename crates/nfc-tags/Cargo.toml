@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "nfc-tags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tells sensor-link which NFC tag was held against the board"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+hub-ipc = { path = "../hub-ipc" }

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "hubctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reads the hub and starts scenarios from the command line, with an agent's rights"
+
+[dependencies]
+serde_json = "1"
+hub-ipc = { path = "../hub-ipc" }

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# On a board without an NFC reader it waits for one.
+[Unit]
+Description=imxCraft NFC tags for sensor pairing (demo)
+After=sensor-link.service
+[Service]
+ExecStart=/usr/local/bin/nfc-tags
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
