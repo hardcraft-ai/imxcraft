@@ -8,4 +8,4 @@ description = "A signed program for a sensor or a radio board: what a file says,
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
-ed25519-dalek = { version = "2", default-features = false }
+ed25519-dalek = { version = "3", default-features = false }
