@@ -10,6 +10,11 @@
  * of the display from the frame buffer's blanking (FBIOBLANK, /sys/class/graphics/fb0/blank); a program that drives the
  * display some other way writes `lit` itself.
  *
+ * **A camera needs main AXI at full speed.** With AXI at 83 MHz, and at 166 MHz too, every 640 x 480 picture from a MIPI CSI-2
+ * sensor came out as noise and a third of the frames were lost; AHB from the oscillator and the memory at rest did no harm. The
+ * module makes itself a supplier of the CSI-2 receiver (a device link with runtime PM), so the kernel wakes it just before the
+ * receiver whenever a program starts the camera, and lets it rest when the camera stops: AXI is at full speed in between.
+ *
  * The memory controller is also told to put the memory into self-refresh and power-down by itself whenever nothing has used it for
  * a few microseconds, and to stop the memory's clock meanwhile. The boot loader leaves that off; its PSCI code switches self-refresh
  * on at the first wake from suspend.
@@ -27,6 +32,7 @@
  *   echo 1 > /sys/kernel/imx7_rest/rest     AHB from the oscillator, main AXI as the display allows, memory rests by itself
  *   echo 0 > /sys/kernel/imx7_rest/rest     as they were when the module was loaded
  *   cat /sys/kernel/imx7_rest/lit           1: a display is on (write it when the module cannot know)
+ *   cat /sys/kernel/imx7_rest/camera        1: a camera's receiver runs, main AXI is at full speed
  *   modprobe imx7-rest rest=1               rest from the start
  *   modprobe imx7-rest axi_div=8            main AXI at an eighth while a display is on (default 4)
  *   modprobe imx7-rest ddr=0                the clocks only (ddr=3: the memory rests, but its clock runs on)
@@ -41,8 +47,10 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/suspend.h>
 #include <linux/sysfs.h>
@@ -50,11 +58,13 @@
 
 static struct clk *osc, *axi_src, *axi_fast, *axi_root, *ahb_src, *ahb_fast, *ahb_root, *pixel;
 static unsigned long axi_fast_rate, ahb_fast_rate;
-/* where the buses are: at full speed, at rest with a display to feed, at rest with none */
-enum { FAST, LIT, DARK };
-static int level = FAST;
+/* where main AXI is: at full speed, divided for a display, from the oscillator */
+enum { FULL, DIVIDED, OSC };
+static int axi_at = FULL;
+static bool slow;		/* AHB from the oscillator, the memory resting by itself */
 static bool rest;		/* asked for */
 static bool lit = true;		/* a display is on */
+static bool camera;		/* a camera's receiver runs */
 static bool asleep;		/* inside a suspend, between the devices going down and coming up */
 static unsigned int axi_div = 4;
 /*
@@ -102,9 +112,9 @@ static int axi_to(int to)
 
 	if (!r)
 		r = clk_set_rate(axi_root, axi_fast_rate);
-	if (r || to == FAST)
+	if (r || to == FULL)
 		return r;
-	if (to == LIT)
+	if (to == DIVIDED)
 		return clk_set_rate(axi_root, DIV_ROUND_UP(axi_fast_rate, axi_div));
 	return clk_set_parent(axi_src, osc);
 }
@@ -129,31 +139,37 @@ static int ahb_to(bool slow)
 	return r;
 }
 
-/* The buses to where they belong now. Called with the lock held. */
+/*
+ * The buses to where they belong now. Called with the lock held. AHB speeds up before AXI and slows down after it, and each
+ * step that succeeded is remembered, so a failure leaves a state that the next call starts from.
+ */
 static int apply(void)
 {
-	int to = asleep ? DARK : !rest ? FAST : lit ? LIT : DARK;
+	bool to_slow = asleep || rest;
+	int to = asleep ? OSC : !rest || camera ? FULL : lit ? DIVIDED : OSC;
 	int r;
 
-	if (to == level)
-		return 0;
-	if (to == FAST) {
+	if (slow && !to_slow) {
 		r = ahb_to(false);
-		if (!r)
-			r = axi_to(FAST);
-	} else {
+		if (r)
+			return r;
+		slow = false;
+		ddr_set(false);
+	}
+	if (to != axi_at) {
 		r = axi_to(to);
-		if (!r && level == FAST) {
-			r = ahb_to(true);
-			if (r)
-				axi_to(FAST);
-		}
+		if (r)
+			return r;
+		axi_at = to;
 	}
-	if (!r) {
-		level = to;
-		ddr_set(to != FAST);
+	if (!slow && to_slow) {
+		r = ahb_to(true);
+		if (r)
+			return r;
+		slow = true;
+		ddr_set(true);
 	}
-	return r;
+	return 0;
 }
 
 static int woke(struct notifier_block *nb, unsigned long event, void *p)
@@ -163,7 +179,7 @@ static int woke(struct notifier_block *nb, unsigned long event, void *p)
 	mutex_lock(&lock);
 	plls_back();
 	/* the boot loader's suspend code writes PWRCTL on the way down and up */
-	ddr_set(level != FAST);
+	ddr_set(slow);
 	mutex_unlock(&lock);
 	return NOTIFY_OK;
 }
@@ -194,9 +210,63 @@ static int rest_early(struct device *dev)
 	return 0;
 }
 
-static const struct dev_pm_ops rest_pm = { LATE_SYSTEM_SLEEP_PM_OPS(rest_late, rest_early) };
-static struct platform_driver rest_driver = { .driver = { .name = "imx7-rest", .pm = pm_sleep_ptr(&rest_pm) } };
+/*
+ * Runtime PM of the module's own device says whether a camera runs: the device is a supplier of the camera's receiver, so the
+ * kernel resumes it before the receiver and suspends it after.
+ */
+static int rest_camera(struct device *dev, bool on)
+{
+	mutex_lock(&lock);
+	camera = on;
+	if (apply())
+		dev_warn(dev, on ? "main AXI stays slow: the camera's pictures will be broken\n" : "main AXI stays fast\n");
+	mutex_unlock(&lock);
+	return 0;
+}
+
+static int rest_camera_on(struct device *dev)
+{
+	return rest_camera(dev, true);
+}
+
+static int rest_camera_off(struct device *dev)
+{
+	return rest_camera(dev, false);
+}
+
+static const struct dev_pm_ops rest_pm = {
+	LATE_SYSTEM_SLEEP_PM_OPS(rest_late, rest_early)
+	RUNTIME_PM_OPS(rest_camera_off, rest_camera_on, NULL)
+};
+static struct platform_driver rest_driver = { .driver = { .name = "imx7-rest", .pm = pm_ptr(&rest_pm) } };
 static struct platform_device *rest_dev;
+static struct device *camera_dev;	/* the MIPI CSI-2 receiver, if the board has one */
+static struct device_link *camera_link;
+
+static void camera_find(void)
+{
+	struct device_node *np = of_find_compatible_node(NULL, NULL, "fsl,imx7-mipi-csi2");
+	struct platform_device *p = np && of_device_is_available(np) ? of_find_device_by_node(np) : NULL;
+
+	of_node_put(np);
+	pm_runtime_enable(&rest_dev->dev);
+	if (!p)
+		return;
+	camera_dev = &p->dev;
+	camera_link = device_link_add(camera_dev, &rest_dev->dev, DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME |
+				      (pm_runtime_active(camera_dev) ? DL_FLAG_RPM_ACTIVE : 0));
+	if (!camera_link)
+		dev_warn(&rest_dev->dev, "no link to %s: a camera's pictures will be broken at rest\n", dev_name(camera_dev));
+}
+
+static void camera_lose(void)
+{
+	if (camera_link)
+		device_link_remove(camera_dev, &rest_dev->dev);
+	pm_runtime_disable(&rest_dev->dev);
+	if (camera_dev)
+		put_device(camera_dev);
+}
 
 /* A frame buffer was blanked or lit. Lighting it tells here after the display has started: its first picture may be lost. */
 static int blanked(struct notifier_block *nb, unsigned long event, void *p)
@@ -230,8 +300,10 @@ static ssize_t store(bool *what, const char *buf, size_t n)
 	was = *what;
 	*what = on;
 	r = apply();
-	if (r)
+	if (r) {
 		*what = was;
+		apply();
+	}
 	mutex_unlock(&lock);
 	return r ? r : n;
 }
@@ -251,9 +323,15 @@ static ssize_t lit_store(struct kobject *k, struct kobj_attribute *a, const char
 	return store(&lit, buf, n);
 }
 
+static ssize_t camera_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", camera);
+}
+
 static struct kobj_attribute rest_attr = __ATTR_RW(rest);
 static struct kobj_attribute lit_attr = __ATTR_RW(lit);
-static struct attribute *attrs[] = { &rest_attr.attr, &lit_attr.attr, NULL };
+static struct kobj_attribute camera_attr = __ATTR_RO(camera);
+static struct attribute *attrs[] = { &rest_attr.attr, &lit_attr.attr, &camera_attr.attr, NULL };
 static const struct attribute_group group = { .attrs = attrs };
 
 static struct clk *get(struct device_node *np, unsigned int id)
@@ -346,12 +424,15 @@ static int __init imx7_rest_init(void)
 	r = fb_register_client(&blanked_nb);
 	if (r)
 		goto out_pm;
+	camera_find();
+	pr_info("imx7_rest: main AXI at full speed while %s runs\n", camera_link ? dev_name(camera_dev) : "nothing (no camera receiver)");
 	mutex_lock(&lock);
 	rest = asked;
 	r = apply();
 	mutex_unlock(&lock);
 	if (!r)
 		return 0;
+	camera_lose();
 	fb_unregister_client(&blanked_nb);
 out_pm:
 	unregister_pm_notifier(&woke_nb);
@@ -370,6 +451,7 @@ out:
 
 static void __exit imx7_rest_exit(void)
 {
+	camera_lose();
 	fb_unregister_client(&blanked_nb);
 	unregister_pm_notifier(&woke_nb);
 	kobject_put(dir);
@@ -378,6 +460,7 @@ static void __exit imx7_rest_exit(void)
 	mutex_lock(&lock);
 	rest = false;
 	asleep = false;
+	camera = false;
 	apply();
 	mutex_unlock(&lock);
 	if (ddrc)

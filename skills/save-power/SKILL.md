@@ -61,6 +61,7 @@ itself between uses and to stop its clock meanwhile, and after every suspend giv
 
     echo 1 > /sys/kernel/imx7_rest/rest      # 0 = as they were
     cat /sys/kernel/imx7_rest/lit            # 1 = a display is on, and main AXI stays fast enough for it
+    cat /sys/kernel/imx7_rest/camera         # 1 = a camera's receiver runs, and main AXI is at full speed
 
 **A display fetches its picture through main AXI.** With AXI from the oscillator a 480 x 800 panel showed stripes instead of the picture, and nothing in
 the kernel log said so. AHB at 24 MHz did no harm, and with AXI at 41 MHz or more the picture was whole, also while the eMMC and Wi-Fi moved data. So
@@ -68,6 +69,12 @@ the module has two levels of rest: with a display on, AXI stays on its own sourc
 oscillator. It hears of the display from the frame buffer's blanking (`FBIOBLANK`, `/sys/class/graphics/fb0/blank`), which is how `monitor-ui`
 turns the display off and on; a program that drives the display some other way writes `lit` itself. The step down without a display is worth
 14 mW here, all of it between 83 and 41 MHz (table below).
+
+**A camera needs main AXI at full speed.** With AXI at 83 MHz, and at 166 MHz too, every 640 x 480 picture from a MIPI CSI-2 sensor was noise, a
+third of the frames were lost (85 and 108 in five seconds instead of 126) and the kernel log had only the receiver's `Lost Frame Start Error`
+count; AHB from the oscillator and the memory at rest did no harm. The module makes its own device a supplier of the CSI-2 receiver (a device
+link with runtime PM), so the kernel wakes it just before the receiver each time a program starts the camera and lets it rest when the camera
+stops. AXI is at full speed in between, with a display on or off, and nothing in the camera's driver or the program changes.
 
 Measured on one i.MX7Dual instrument with LPDDR3, on battery, 75 s averages taken in turns:
 
@@ -97,13 +104,17 @@ Halving the clock of the cores saved 12 mW, a quarter and an eighth no more: an 
 2. Before trusting it on another board: `clk_summary` must show `ahb_root_clk` at 24 MHz at rest, `main_axi_root_clk` at 83 MHz with the display on
    and 24 MHz with it off, and both back at their old rates after, with every service still running. Then **look at the display** at rest, or have a
    camera look: after a start, after the display has gone off and come on, after a suspend, and while something reads and writes the disk and the
-   network. Play a sound and run a suspend with it on.
+   network. **Take a picture with the camera** at rest, with the display on and off and after a suspend: `camera` must read 1 and
+   `main_axi_root_clk` its full rate while the camera runs, and the picture must show what is in front of it. Play a sound and run a suspend
+   with it on.
 3. Through a suspend the buses are from the oscillator in any case, from the moment the devices are down until just before they come up, so that
    a display is never fed from a slow bus. That matters with a Cortex-M4 that keeps a PLL on (below).
 
 Traps met on the way:
 - **Power figures do not tell whether a picture is whole.** The first version took AXI to 24 MHz with the display on: a night of measurements looked
   fine, the kernel log was clean, and the panel showed stripes until somebody looked at it.
+- **Everything that moves pictures or sound through the buses has to be tried, not only what is on at the time.** The second version kept the
+  display whole and broke the camera, which nobody had started that day; the person who paired a sensor by its label found it.
 - A clock number that the driver does not use (`IMX7D_AHB_CHANNEL_ROOT_CLK`) comes back as no clock at all, and every call on that succeeds without doing
   anything: check the names the module logs when it loads.
 - **A board measures differently before and after its first sleep.** The boot loader's PSCI code writes the memory controller's `PWRCTL` on the way into
