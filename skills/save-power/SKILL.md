@@ -56,7 +56,8 @@ The same goes for anything periodic of your own: gather, then send. Latency is w
 
 Mainline Linux has no bus frequency driver for the i.MX 7: the main AXI bus runs at 332 MHz and AHB at 135 MHz whatever the board does. Computing and
 memory do not use them, only what moves data through them. `modules/imx7-rest` (150 lines, through the kernel's clock framework) takes both from the 24 MHz
-oscillator, and tells the memory controller to put the memory into self-refresh and power-down by itself between uses:
+oscillator, tells the memory controller to put the memory into self-refresh and power-down by itself between uses and to stop its clock
+meanwhile, and after every suspend gives the PLLs that the suspend left running back to Linux:
 
     echo 1 > /sys/kernel/imx7_rest/rest      # 0 = as they were
 
@@ -67,7 +68,8 @@ Measured on one i.MX7Dual instrument with LPDDR3, on battery, 75 s averages take
 | nothing running, display off | 585 mW | 464 mW |
 | services running, display off | 612 | 488 |
 | services running, display dimmed | 851 | 727 |
-| the memory's own rest on top of that (self-refresh, power-down) | | 16 mW less |
+| the memory's own rest on top of that (self-refresh 13, power-down 3, its clock stopped 15) | | 31 mW less |
+| after a suspend: the PLLs for Ethernet, sound and video left running | 20-27 mW more | as before the suspend |
 | 300 MB memory copy | 0.26 s | 0.29 s |
 | a 5 s computing loop | 4.91 s | 5.08 s |
 | a program read cold from the eMMC | 0.19 s | 0.39 s |
@@ -80,9 +82,14 @@ Halving the clock of the cores saved 12 mW, a quarter and an eighth no more: an 
    after, with every service still running; watch the display for a torn picture, play a sound, run the network and a suspend with it on.
 3. Through a suspend the buses are at rest in any case, which matters with a Cortex-M4 that keeps a PLL on (below).
 
-Two traps met on the way. A clock number that the driver does not use (`IMX7D_AHB_CHANNEL_ROOT_CLK`) comes back as no clock at all, and every call on that
-succeeds without doing anything: check the names the module logs when it loads. And the boot loader's PSCI code writes the memory controller's `PWRCTL`
-on the way into and out of suspend, so a board measures differently before and after its first sleep.
+Traps met on the way:
+- A clock number that the driver does not use (`IMX7D_AHB_CHANNEL_ROOT_CLK`) comes back as no clock at all, and every call on that succeeds without doing
+  anything: check the names the module logs when it loads.
+- **A board measures differently before and after its first sleep.** The boot loader's PSCI code writes the memory controller's `PWRCTL` on the way into
+  and out of suspend, and the first suspend sets the OVERRIDE bits of the PLLs (`CCM_ANALOG`, 0x30360000), after which the PLLs that Linux has powered
+  down run again. Compare a state before and after one timed sleep, and read those registers both times.
+- Read only registers that exist. `devmem` on a reserved address of the memory controller gives an imprecise bus fault, which can land in the kernel
+  instead of the reading program; the watchdog had to start the board twice.
 
 ## Suspend
 
