@@ -36,6 +36,7 @@ impl Feed {
     pub fn arrived(&mut self, now: u64) -> bool {
         let (Feed::Auto { adapter, live: live @ false, .. } | Feed::Sensors { adapter, live: live @ false, .. }) = self else { return false };
         let first = adapter.poll(now);
+        adapter.emptied(); // came and was let go in the same breath: not for the next one
         *live = adapter.ready();
         if *live { adapter.hold(first); }
         *live
@@ -129,6 +130,21 @@ mod tests {
         said.borrow_mut().push(FromSource::LetGo);
         run(&mut feed, &mut e, 75_000, 80_000);
         assert!(feed.rests() && e.alerts().is_empty());
+        // let go here, while its program came once more before it knew: no alarm of a lost sensor stays
+        *waiting.borrow_mut() = Some(Wire(said.clone(), true));
+        said.borrow_mut().push(FromSource::Hello { protocol: hub_ipc::SOURCE_PROTOCOL, name: "x".into(), version: "1".into(), sensor: Some("A".into()), firmware: None });
+        run(&mut feed, &mut e, 80_000, 81_000);
+        assert!(feed.leave() && feed.rests());
+        *waiting.borrow_mut() = Some(Wire(said.clone(), true));
+        said.borrow_mut().extend([FromSource::Hello { protocol: hub_ipc::SOURCE_PROTOCOL, name: "x".into(), version: "1".into(), sensor: Some("A".into()), firmware: None }, FromSource::LetGo]);
+        run(&mut feed, &mut e, 81_000, 90_000);
+        assert!(feed.rests() && e.alerts().is_empty());
+        *waiting.borrow_mut() = Some(Wire(said.clone(), true));
+        said.borrow_mut().push(FromSource::Hello { protocol: hub_ipc::SOURCE_PROTOCOL, name: "x".into(), version: "1".into(), sensor: Some("B".into()), firmware: None });
+        run(&mut feed, &mut e, 90_000, 91_000);
+        assert!(feed.live(), "the next sensor stays");
+        assert!(feed.leave());
+        run(&mut feed, &mut e, 91_000, 92_000);
         let s = come.unwrap();
         assert!(s.source == "none" && s.values.iter().all(|v| v.status == "not_measured") && s.sensors.is_empty());
     }

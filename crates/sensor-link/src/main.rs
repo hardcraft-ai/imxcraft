@@ -163,7 +163,8 @@ struct Program { tell: mpsc::Sender<Event>, /// A file to send.
 /// One paired sensor, kept until dropped: a link that breaks is made again with the same label, for `search` at most.
 type Lent = Arc<Mutex<Option<Instant>>>;
 struct Sensor { label: Label, stop: Arc<AtomicBool>, up: Arc<AtomicBool>, /// Has been paired here, and is ours until let go.
-    held: Arc<AtomicBool>, moved: Arc<AtomicBool>, /// Let go so that another hub may have it at once.
+    held: Arc<AtomicBool>, /// hubd is told that it was let go, here or to another hub: not lost.
+    moved: Arc<AtomicBool>, /// Let go so that another hub may have it at once.
     free: Arc<AtomicBool>, /// Another hub is trying to get it; until it says that it has, the sensor is ours to look after.
     lent: Lent, events: mpsc::Receiver<Event>, file: Arc<Mutex<Option<Vec<u8>>>> }
 impl Sensor {
@@ -274,6 +275,8 @@ fn session(label: &Label, me: &Hub, radio: &nearby::Radio, over: &AtomicBool, le
             _ => {}
         }
         if hub.as_ref().is_none_or(|h| !h.open) {
+            // the person let the sensor go and hubd has closed: to come again now would make it a sensor that is lost, and an alarm
+            if stopped.is_some() { continue; }
             // hubd was started again; had the person let the sensor go, `over` would be set in a moment
             if hub.take().is_some() { std::thread::sleep(Duration::from_millis(300)); continue; }
             let Ok(mut h) = Peer::connect("source.sock") else { continue };
@@ -390,7 +393,7 @@ fn main() {
                 continue;
             }
             let open = matches!(r, PairRequest::Open) || matches!(r, PairRequest::Toggle) && !state.open;
-            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { ear.leave(s.label.address); s.free.store(true, Relaxed); } state.paired = false; }
+            if matches!(r, PairRequest::Forget) { fresh = None; for s in sensors.drain(..) { ear.leave(s.label.address); s.free.store(true, Relaxed); s.moved.store(true, Relaxed); } state.paired = false; }
             state.open = open;
             if !open { camera = None; }
             else if updating() { state.phase = PairPhase::Updating; until = Instant::now() + Duration::from_secs(4); }
