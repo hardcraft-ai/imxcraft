@@ -73,6 +73,13 @@ acknowledge or change an alarm. Touching the status row switches agents off and 
 A signed package is offered on the board's screen, installed beside the version in use when the person says yes, and taken back by itself if
 it does not work. Not while a sensor is paired; the power may go at any moment. How: [`skills/update-boards`](skills/update-boards/SKILL.md).
 
+## What it is made of, and what is known about it
+
+`tools/bom.py make` writes a bill of materials (CycloneDX) of what is in a program, `tools/bom.py check` asks [OSV.dev](https://osv.dev)
+about every part of it, of a `Cargo.lock` or of a lean image's package list. `deploy/release.sh` writes one beside each update package, the image
+builder one beside each lean image. What is known and passed over is in `tools/accepted.txt` with the reason. `.forgejo/workflows/known.yml`
+checks every morning.
+
 ## Your own sensors
 
 `hubd --source sensors` (the service's setting) takes measurements from a separate program over a socket; `examples/adapter.py` is the smallest one.
