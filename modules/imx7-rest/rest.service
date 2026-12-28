@@ -1,5 +1,5 @@
 [Unit]
-Description=Bus clocks from the oscillator once the application is up (imx7-rest)
+Description=Slow bus clocks once the application is up (imx7-rest)
 # Not during the start: reading from the eMMC takes twice as long at rest. Name your application's unit here
 After=monitor-ui.service
 [Service]
