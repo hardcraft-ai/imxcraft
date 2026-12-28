@@ -22,16 +22,19 @@ function wav(samples) {
   return btoa(t);
 }
 let phone, fixed, eye = 0, wanted = false, seen = true; // eye: which camera request is the latest
+let torch = null; // the camera's track, if it has a lamp
 const small = document.createElement('canvas');
 async function camera(on) {
   wanted = on;
   const mine = ++eye, v = $('eye');
-  v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null;
+  v.srcObject?.getTracks().forEach(t => t.stop()); v.srcObject = null; torch = null; // the lamp goes out with its track
   if (!on || !seen || document.hidden) return;
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } } });
     if (mine !== eye) return s.getTracks().forEach(t => t.stop());
     v.srcObject = s; await v.play();
+    const t = s.getVideoTracks()[0]; torch = t?.getCapabilities?.().torch ? t : null;
+    phone.tell(JSON.stringify({ t: 'torch', there: !!torch }));
   } catch (e) { if (mine === eye) { console.log('camera', String(e)); phone.tell('{"t":"camera_failed"}'); } return; }
   const w = small.width = fixed.look_width, h = small.height = fixed.look_height, c = small.getContext('2d', { willReadFrequently: true });
   const see = () => {
@@ -54,6 +57,7 @@ function obey() {
   const pass = [];
   for (const o of JSON.parse(all)) {
     if (o.t === 'camera') camera(o.on);
+    else if (o.t === 'torch') torch?.applyConstraints({ advanced: [{ torch: o.on }] }).catch(e => console.log('torch', String(e)));
     else pass.push(o.t === 'sound' ? { ...o, wav: sounds[o.priority] ??= wav(fixed.sound(o.priority)) } : o);
   }
   if (pass.length) host(pass);
@@ -73,8 +77,11 @@ try {
   $('screen').addEventListener('pointermove', e => { if (e.pointerId === finger) phone.touch(1, ...at(e)); });
   for (const n of ['pointerup', 'pointercancel']) window.addEventListener(n, e => { if (e.pointerId === finger) { finger = null; phone.touch(2, ...(n === 'pointerup' ? at(e) : [-10, -10])); } });
   setInterval(() => { phone.tick(performance.now()); obey(); }, 30);
+  // the alarm lamp as a strip of light along the top edge, as on a board that has one
+  let lamp = '';
   const draw = () => {
     const d = new Date(); phone.frame(d.getHours(), d.getMinutes());
+    const l = phone.lamp(); if (l !== lamp) $('lamp').className = lamp = l;
     ctx.putImageData(new ImageData(new Uint8ClampedArray(m.memory.buffer, phone.pixels(), 480 * 800 * 4), 480, 800), 0, 0);
     requestAnimationFrame(draw);
   };

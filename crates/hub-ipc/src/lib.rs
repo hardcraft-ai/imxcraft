@@ -61,7 +61,7 @@ pub struct Proposal { pub id: u32, pub text: String }
 pub struct State {
     /// Hub time, and the same moment on `CLOCK_MONOTONIC`.
     pub now_ms: u64, pub mono_ms: u64,
-    /// `sim`, `replay` or `live`; set by the source, never by a user interface (MOD-04).
+    /// `sim`, `replay`, `live` or, without a sensor, `none`; set by the source, never by a user interface (MOD-04).
     pub source: String, pub source_version: String, pub hub_version: String,
     pub scenario: Option<String>, pub link: bool,
     #[serde(default)] pub scenario_name: Option<Text>,
@@ -75,7 +75,7 @@ pub struct State {
     #[serde(default)] pub battery: Option<Battery>,
     /// None when the board has no wireless interface or it did not answer within 10 s.
     #[serde(default)] pub wifi: Option<Wifi>,
-    /// The wireless sensors in use and how each is heard; none with the simulator.
+    /// The wireless sensors in use and how each is heard.
     #[serde(default)] pub sensors: Vec<Sensor>,
     /// See [`NOTICE`]. Never an alarm.
     #[serde(default)] pub notice: Option<String>,
@@ -120,7 +120,7 @@ pub enum ToHub {
     // person at the device
     Alive, Acknowledge { id: u16 }, PauseAudio, ResumeAudio,
     AgentEnabled { on: bool }, DismissText, Decide { id: u32, accept: bool }, ShotDone,
-    /// Back from a sensor to the simulator, when hubd runs with `--source auto`.
+    /// The person has let the sensors go: back to a hub without them, or to the simulator when hubd runs with `--source auto`.
     UseSimulator,
     /// The next scenario of the simulator.
     NextScenario,
@@ -340,7 +340,8 @@ pub enum PairRequest { Open, Close, /// Yes, the sensor that is held against the
     Forget, /// An NFC tag was seen: its number in hexadecimal.
     Tag { uid: String }, /// All sensors go to another hub that is heard: its `id` in [`Around`].
     Give { to: String }, /// Another hub is held against this one, as their NFC or the strength of its advertisement tells.
-    Beside }
+    Beside, /// The lamp beside the camera. It burns only while the camera is on.
+    Torch { on: bool } }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor's label.
@@ -362,7 +363,9 @@ pub enum PairPhase { #[default] Closed, Looking, /// A QR code, but not a sensor
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PairState { pub open: bool, pub paired: bool, pub phase: PairPhase, pub frame: u32, #[serde(default)] pub sensor: String,
     /// The other hub, where a sensor goes or comes from, as people call it; empty when there is none or it did not tell.
-    #[serde(default)] pub hub: String, #[serde(default)] pub done: u8, #[serde(default)] pub all: u8 }
+    #[serde(default)] pub hub: String, #[serde(default)] pub done: u8, #[serde(default)] pub all: u8,
+    /// The lamp beside the camera, and whether it burns; none where there is no lamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub torch: Option<bool> }
 /// Camera picture for the screen, 24-bit RGB; there only while the camera is on.
 pub const PREVIEW: &str = "/run/imxcraft/preview.rgb";
 pub const PREVIEW_W: usize = 472;

@@ -123,6 +123,7 @@ impl Sensors {
             }
             PairRequest::Open => { self.window(PairPhase::Looking, LOOK.as_secs()); self.camera = true; }
             PairRequest::Close => { self.state.open = false; self.camera = false; }
+            PairRequest::Torch { on } => if self.camera && self.state.torch.is_some_and(|t| t != on) { self.state.torch = Some(on); self.out.push(Out::Torch { on }); },
         }
     }
     /// Its last packets are still heard; the radio's link ends after them.
@@ -207,6 +208,7 @@ impl Sensors {
             }
             In::Tag { uid } => { self.out.push(Out::Shake); self.ask(PairRequest::Tag { uid }); }
             In::CameraFailed => { self.camera = false; self.window(PairPhase::NoCamera, 4); }
+            In::Torch { there } => if self.camera { self.state.torch = there.then_some(false); },
             In::Line { text } => if let Ok(m) = serde_json::from_str(&text) { self.hear(m); } else if let Ok(m) = serde_json::from_str::<Firmware>(&text) { self.programs.hear(&m, now); } else if let Ok(m) = serde_json::from_str::<Remote>(&text) { self.asked_afar(m); },
             In::Battery { .. } | In::Net { .. } => {}
         }
@@ -368,6 +370,7 @@ impl Sensors {
         if !self.state.open && !self.camera && self.state.phase != PairPhase::Connecting { self.state.phase = PairPhase::Closed; }
         if self.state.phase != PairPhase::Near { self.offer = None; }
         if self.camera != self.was_camera { self.was_camera = self.camera; self.out.push(Out::Camera { on: self.camera }); }
+        if !self.camera { self.state.torch = None; } // the telephone puts its lamp out with the camera
         if let Some(n) = self.afar.news(self.state.open, self.state.phase) { self.told_afar(n); }
         out.append(&mut self.out);
     }

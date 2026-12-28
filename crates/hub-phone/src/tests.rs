@@ -37,14 +37,25 @@ impl Rig {
     fn kept(&self) -> String { self.orders.iter().rev().find_map(|o| if let Out::Keep { text } = o { Some(text.clone()) } else { None }).unwrap() }
 }
 
-#[test] fn simulator_runs_sounds_and_draws() {
+#[test] fn alarms_sound_and_are_drawn() {
     let mut p = Phone::new(true, "", -35);
+    p.feed = Feed::Sim(hub_sim::Sim::new(p.f.clone(), 1));
     let mut sounds = vec![];
     for t in 0..12_000 { p.tick(t as f64 * 20.0); if t % 1_500 == 0 { p.asked.borrow_mut().push(Ask::Hub(ToHub::NextScenario)); } sounds.extend(serde_json::from_str::<Vec<Out>>(&p.orders()).unwrap()); }
     p.frame(12, 0);
     assert!(sounds.iter().any(|o| matches!(o, Out::Sound { .. })) && sounds.contains(&Out::Quiet), "{sounds:?}");
     assert!(p.last.source == "sim" && p.rgba.chunks(4).any(|c| c[0] > 200) && !Phone::sound("high", 1.0).is_empty());
     if let Ok(d) = std::env::var("PICTURES") { std::fs::write(format!("{d}/phone.ppm"), [b"P6 480 800 255\n".to_vec(), p.rgba.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).collect()].concat()).unwrap(); }
+}
+#[test] fn without_a_sensor_nothing_is_made_up_and_the_server_hears_little() {
+    let mut p = Phone::new(true, "", -35);
+    assert!(p.tell(&serde_json::to_string(&In::Net { up: true }).unwrap()));
+    let mut said = vec![];
+    for t in 0..3_000 { p.tick(t as f64 * 20.0); said.extend(serde_json::from_str::<Vec<Out>>(&p.orders()).unwrap()); }
+    let states: Vec<_> = lines::<FromHub>(&said).into_iter().map(|m| if let FromHub::State(s) = m { s } else { panic!("{m:?}") }).collect();
+    assert!(states.iter().all(|s| s.source == "none" && s.alerts.is_empty() && s.values.iter().all(|v| v.status == "not_measured" && v.value.is_none())));
+    assert!((12..=14).contains(&states.len()), "{} in a minute", states.len());
+    assert!(!said.iter().any(|o| matches!(o, Out::Sound { .. })));
 }
 #[test] fn label_pairs_the_sensor_whether_or_not_the_telephone_tells_addresses() {
     for address in [true, false] {
@@ -69,7 +80,7 @@ impl Rig {
     let (hello, air) = (r#"{"t":"hello","protocol":1,"name":"board","version":"1","sensor":"ab"}"#, r#"{"t":"metric","name":"AIR","value":21.5,"validity":"valid"}"#);
     p.tick(0.0);
     say(&mut p, air); say(&mut p, "boot: something else");
-    assert_eq!(p.last.source, "sim", "nothing before its hello");
+    assert_eq!(p.last.source, "none", "nothing before its hello");
     say(&mut p, hello); say(&mut p, air); wait(&mut p, 300);
     assert!(p.last.source == "live" && p.last.link && p.last.values.iter().any(|v| v.name == "AIR" && v.value == Some(21.5)));
     wait(&mut p, 5_000);
@@ -83,7 +94,7 @@ impl Rig {
 }
 #[test] fn a_sensor_with_another_key_is_not_taken() {
     let mut r = Rig::new("", true); r.s.label.key = [8; 16]; r.pair();
-    assert!(r.light().is_none() && r.p.last.source == "sim");
+    assert!(r.light().is_none() && r.p.last.source == "none");
     r.tell(In::Lost { handle: "h".into(), why: "ended by the sensor".into() });
     assert!(r.p.sensors.state.open && !r.p.sensors.state.paired);
 }
@@ -111,11 +122,11 @@ impl Rig {
     let (a, b) = (&r.p.last.around, &r.p.last.board);
     assert_eq!((a.len(), a[0].mine, a[0].hub_name.as_deref(), a[1].name.as_str(), b.len()), (2, true, Some("Model 7"), "other", 1));
 }
-#[test] fn letting_go_returns_to_the_simulator() {
+#[test] fn letting_go_leaves_nothing_to_measure() {
     let mut r = Rig::new("", true); r.pair();
     for a in [Ask::Pair(hub_ipc::PairRequest::Forget), Ask::Pair(hub_ipc::PairRequest::Close), Ask::Hub(ToHub::UseSimulator)] { r.p.asked.borrow_mut().push(a); }
     r.run(100);
-    assert!(r.s.stopped && r.orders.contains(&Out::Disconnect { handle: "h".into() }) && r.p.last.source == "sim" && r.p.last.alerts.is_empty(), "{:?}", r.p.last.alerts);
+    assert!(r.s.stopped && r.orders.contains(&Out::Disconnect { handle: "h".into() }) && r.p.last.source == "none" && r.p.last.alerts.is_empty(), "{:?}", r.p.last.alerts);
 }
 #[test] fn a_tag_and_nearness_pair_after_a_restart() {
     let mut r = Rig::new("", false); r.pair();
@@ -140,7 +151,7 @@ impl Rig {
     let taken = other.taken(&L).unwrap();
     assert!(matches!(say(&mut r, &taken), Some(Handover::SensorGone { .. })));
     r.run(100);
-    assert!(r.p.last.source == "sim" && r.p.last.alerts.is_empty());
+    assert!(r.p.last.source == "none" && r.p.last.alerts.is_empty());
 }
 #[test] fn a_sensor_the_other_hub_did_not_get_is_looked_for_again() {
     let mut r = Rig::new("", true); r.tell(In::Net { up: true }); r.pair();
@@ -173,7 +184,7 @@ fn lines<T: serde::de::DeserializeOwned>(o: &[Out]) -> Vec<T> { o.iter().filter_
     assert_eq!(r.phase(), PairPhase::Giving);
     let taken = other.taken(&L).unwrap(); say(&mut r, &taken); r.run(100);
     assert_eq!((r.phase(), r.p.sensors.state.done), (PairPhase::Given, 1));
-    assert!(r.p.last.source == "sim" && r.p.last.alerts.is_empty());
+    assert!(r.p.last.source == "none" && r.p.last.alerts.is_empty());
 }
 #[test] fn who_has_the_sensors_asks_when_another_hub_is_beside_it() {
     let mut r = Rig::new("", true); r.tell(In::Net { up: true });
@@ -278,4 +289,30 @@ fn told(orders: &[Out]) -> Vec<(hub_ipc::FirmwarePhase, String, u8)> {
     }
     assert_eq!(flashed, [b"new", b"old"]);
     assert_eq!(told(&all).last().unwrap(), &(F::Back, "1.0".into(), 0));
+}
+
+#[test] fn the_cameras_lamp_has_a_button_and_goes_out_with_the_camera() {
+    use hub_ipc::PairRequest as P;
+    let mut r = Rig::new("", true);
+    r.p.sensors.ask(P::Open); r.run(1);
+    assert_eq!(r.p.sensors.state.torch, None, "not before the telephone has told");
+    r.p.sensors.ask(P::Torch { on: true }); r.run(1); assert!(!r.orders.contains(&Out::Torch { on: true }));
+    r.tell(In::Torch { there: true }); assert_eq!(r.p.sensors.state.torch, Some(false));
+    for on in [true, true, false, true] { r.p.sensors.ask(P::Torch { on }); }
+    r.run(1);
+    assert_eq!(r.orders.iter().filter_map(|o| if let Out::Torch { on } = o { Some(*on) } else { None }).collect::<Vec<_>>(), [true, false, true]);
+    assert_eq!(r.p.sensors.state.torch, Some(true));
+    r.p.sensors.ask(P::Close); r.run(1);
+    assert_eq!((r.orders.last(), r.p.sensors.state.torch), (Some(&Out::Camera { on: false }), None));
+    // a camera without a lamp: no button
+    r.p.sensors.ask(P::Open); r.run(1); r.tell(In::Torch { there: false }); assert_eq!(r.p.sensors.state.torch, None);
+}
+#[test] fn the_lamp_for_the_page_keeps_the_screens_time() {
+    let mut p = Phone::new(true, "", -35); p.tick(0.0);
+    assert_eq!(p.lamp(), "");
+    p.last.lamp = Some("high".into()); p.last.lamp_flashing = true;
+    assert_eq!([0, 249, 250, 499, 500].map(|t| { p.prev = t; p.lamp() }), ["high", "high", "high dark", "high dark", "high"]);
+    p.last.lamp = Some("medium".into()); assert_eq!([999, 1_000].map(|t| { p.prev = t; p.lamp() }), ["medium", "medium dark"]);
+    p.last.lamp_flashing = false; assert_eq!(p.lamp(), "medium");
+    p.last.lamp = Some("low".into()); p.last.lamp_flashing = true; assert_eq!(p.lamp(), "low");
 }

@@ -64,7 +64,7 @@ impl External {
             Some(hub_ipc::Sensor { dbm: s.dbm.filter(|_| o.link && now - at < 10_000), link: o.link, given_up: o.given_up, gives, ..s })
         }).collect()
     }
-    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.pairs.clear(); self.held.clear(); self.link = true; }
+    pub fn close(&mut self) { self.all.clear(); self.giver.clear(); self.pairs.clear(); self.held.clear(); self.link = true; self.emptied = false; }
 }
 /// May `id` give `what`? A sensor that is silent loses its place to another one.
 fn gives(giver: &mut HashMap<String, Option<String>>, silent: &[Option<String>], what: &str, id: &Option<String>) -> bool {
@@ -131,15 +131,15 @@ impl Adapter for External {
             self.giver.retain(|what, g| *g != id || { out.extend(profile.told(what).map(Input::Gone)); false });
             for (p, pair) in &mut self.pairs { for (i, s) in pair.iter_mut().enumerate() { if s.as_ref() == Some(&id) { *s = None; out.extend(if i == 0 { Some(*p) } else { profile.second(*p) }.map(Input::Gone)); } } }
         }
-        let before = self.all.len();
-        self.all.retain(|o| !o.let_go);
-        self.emptied |= self.all.len() < before && !self.all.iter().any(|o| o.greeted);
         // the person has brought a sensor: it takes the place of its own earlier connection and of those that were given up
         if !came.is_empty() {
             let new: Vec<_> = came.iter().map(|i| self.all[*i].id.clone()).collect();
             let mut i = 0;
             self.all.retain(|o| { i += 1; came.contains(&(i - 1)) || !o.greeted || !(o.given_up || new.contains(&o.id)) });
         }
+        let before = self.all.len();
+        self.all.retain(|o| !o.let_go);
+        self.emptied |= self.all.len() < before && !self.all.iter().any(|o| o.greeted);
         self.all.retain(|o| o.greeted || o.peer.is_some());
         for o in &mut self.all { if o.peer.is_none() && now - o.down >= WAIT_MS { o.given_up = true; } }
         let link = self.all.iter().all(|o| o.link || !o.greeted) && self.all.iter().any(|o| o.greeted);

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! hubd [--source sim|external|auto] [--volume 0..1] [--log FILE] [--profile FILE]
+//! hubd [--source sensors|auto|sim|external] [--volume 0..1] [--log FILE] [--profile FILE]
 //! hubd --check FILE – reads a profile, runs its scenarios and tells which alarms each gives and when
 //! What is measured, and its limits, come from the profile: `--profile`, else /etc/imxcraft/profile.json, else the greenhouse built in.
-//! `auto`: the simulator until a sensor adapter comes, then the adapter until the person at the device goes back.
+//! `sensors`: a hub in use. Until a sensor adapter comes there is nothing to measure or to alarm, and the hub rests.
+//! `auto`: the simulator in that place, for trying things without a sensor; then the adapter until the person at the device goes back.
 //! Owns values, limits, alarms and sound. Screens and agents only see its state.
 mod desk;
 mod sound;
@@ -33,6 +34,9 @@ fn listen(name: &str, mode: u32) -> UnixListener {
 
 /// Older than this when it comes, a value is told to the views by itself: the state, once a second there, would miss it.
 const LATE_MS: u64 = 300;
+/// The loop and the state while there is no sensor; a sensor that comes is seen at once all the same. The screen takes 1.5 s without a state for a fault.
+const REST_LOOP: Duration = Duration::from_millis(50);
+const REST_STATE_MS: u64 = 500;
 /// A file that nobody renews tells nothing: older than a minute is the same as none.
 fn fresh_file<T: serde::de::DeserializeOwned>(path: &str, s: u64) -> Option<T> {
     if std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()? >= Duration::from_secs(s) { return None; }
@@ -102,7 +106,7 @@ fn main() {
     let mut log = std::fs::File::options().create(true).append(true).open(opt("--log").unwrap_or("/var/log/imxcraft-alarms.log".into())).ok();
     let mut speaker = sound::Speaker::new(opt("--volume").and_then(|v| v.parse().ok()).unwrap_or(0.25));
     let epoch = mono();
-    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(External::new(door(listen("source.sock", 0o660)), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: External::new(door(listen("source.sock", 0o660)), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
+    let mut feed = match opt("--source").as_deref() { None | Some("sim") => Feed::Sim(Sim::new(f.clone(), 1)), Some("external") => Feed::External(External::new(door(listen("source.sock", 0o660)), f.clone())), Some("sensors") => Feed::sensors_only(External::new(door(listen("source.sock", 0o660)), f.clone())), Some("auto") => Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: External::new(door(listen("source.sock", 0o660)), f.clone()), live: false, profile: f.clone() }, Some(o) => panic!("--source {o}") };
     let mut engine = Engine::new(f.rules(), Ageing::default());
     let (mut desk, mut fresh) = (desk::Desk::new(), update::Desk::default());
     let mut history = History { rows: VecDeque::new() };
@@ -113,7 +117,7 @@ fn main() {
     let (mut prev, mut sent, mut ui_seen) = (0, 0, None::<u64>);
     let mut told = None;
     loop {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(if feed.rests() { REST_LOOP } else { Duration::from_millis(20) });
         let now = mono() - epoch;
         let mut changed = false;
         let mut note = |now: u64, what: String| { let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(); if let Some(f) = &mut log { let _ = writeln!(f, "{wall} {now} {what}"); } };
@@ -135,12 +139,11 @@ fn main() {
                 if hold { later.push(m); } else { uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m)); }
             }
         }
-        // the last sensor went to another hub: as when the person lets it go here
-        if let Feed::Auto { adapter, live: true, .. } = &mut feed && adapter.emptied() { other |= feed.simulator(); }
+        other |= feed.emptied();
         // A sensor that was paired before hubd was started again takes a moment to come back: nothing is offered before that.
         if now / 200 > prev / 200 {
             let old = fresh.shown();
-            let sensors = feed.sensors(now).len().max(!matches!(feed, Feed::Auto { live: false, .. } | Feed::Sim(_)) as usize);
+            let sensors = feed.sensors(now).len().max(feed.live() as usize);
             fresh.look(hub_ipc::update(hub_ipc::UPDATE).filter(|u| u.phase != hub_ipc::UpdatePhase::Available || now > 10_000), sensors, &charge, now);
             changed |= fresh.shown() != old;
         }
@@ -158,7 +161,7 @@ fn main() {
                 ToHub::NextScenario => feed.sim().map(|s| s.next(now)).ok_or("NotASimulator".into()),
                 ToHub::UpdateNow => { let r = fresh.go(); note(now, format!("Update by device user: {r:?}")); r.map(|d| answer(&d)) }
                 ToHub::UpdateLater => { if let Some(d) = fresh.later(now) { answer(&d); } Ok(()) }
-                ToHub::UseSimulator => if feed.simulator() { other = true; Ok(()) } else { Err("NoSensorInUse".into()) },
+                ToHub::UseSimulator => if feed.leave() { other = true; Ok(()) } else { Err("NoSensorInUse".into()) },
                 ToHub::AgentEnabled { on } => { desk.enable(on); note(now, format!("AgentEnabled {on}")); Ok(()) }
                 ToHub::DismissText => { desk.clear(); Ok(()) }
                 ToHub::Decide { id, accept } => { let how = if accept { "accepted" } else { "rejected" }; let t = desk.decide(id, how); note(now, format!("Proposal {id} {how} by device user {t:?}")); Ok(()) }
@@ -219,7 +222,7 @@ fn main() {
         // a link that breaks or a value that loses its validity is told at once, not with the next regular message
         let faults = Some((engine.link_up(), f.all().map(|p| std::mem::discriminant(&engine.shown(p, now))).collect::<Vec<_>>()));
         if faults != told { told = faults; changed = true; }
-        if changed || now - sent >= 250 {
+        if changed || now - sent >= if feed.rests() { REST_STATE_MS } else { 250 } {
             sent = now;
             let m = FromHub::State(hub::state(&engine, &f, &mut feed, now, epoch, State { hub_version: env!("CARGO_PKG_VERSION").into(), agent: desk.view.clone(), battery: charge.clone(), around: around.clone(), board: board.clone(), remote: remote.clone(), wifi: radio.now(), notice: notice(hub_ipc::NOTICE), update: fresh.shown(), screen: ui_seen.is_some_and(|t| now - t <= 2_000), ..Default::default() }));
             uis.iter_mut().chain(&mut views).for_each(|p| p.send(&m));

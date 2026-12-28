@@ -28,6 +28,7 @@ standard, and meeting them proves nothing about safety. Numbers are never used a
 | HAL-01, 03 | A sensor adapter is a separate program behind one interface; an unknown protocol version is refused visibly |
 | HAL-06 | Touch is read straight from the kernel |
 | HAL-08 | The simulator gives the same data for the same seed |
+| HAL-22 | Without a sensor nothing is measured, simulated or alarmed, and the screen says so; it goes dark in 20 s |
 | HAL-11 | A screen that does not answer for 2 s is an alarm |
 | UI-02, 04 | Nothing covers banner, status, alarms, values or buttons; a value without unit, validity and age cannot be shown |
 | COL-08 | Filled red, yellow and cyan belong to alarms only |

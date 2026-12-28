@@ -10,8 +10,7 @@ mod sensors;
 use hub::{Feed, external::{Door, External}, tone::{Play, Rhythm, samples}};
 use hub_core::*;
 use hub_ipc::{FromHub, State, Text, ToHub};
-use hub_sim::Sim;
-use monitor_ui::{Monitor, Tr, Trace, covers, show, show_pairing};
+use monitor_ui::{Monitor, Tr, Trace, covers, lit, show, show_pairing};
 use panel::{Screen, Touch};
 use profile::Profile;
 use sensors::Sensors;
@@ -47,6 +46,8 @@ pub enum In {
     /// The program of [`Out::Flash`] is in the board and starts, or not.
     Flashed { port: String, ok: bool },
     CameraFailed,
+    /// The camera that was just turned on has a lamp, or not.
+    Torch { there: bool },
     /// `board`: what else the telephone measures of itself, for the record (`hub_ipc::BOARD`).
     Battery { percent: u8, charging: bool, #[serde(default)] minutes_full: Option<u32>, #[serde(default)] board: hub_ipc::Board },
     Net { up: bool },
@@ -59,6 +60,8 @@ pub enum In {
 pub enum Out {
     /// Pictures of it to [`Phone::look`] while on.
     Camera { on: bool },
+    /// The camera's lamp; it goes out with the camera.
+    Torch { on: bool },
     Connect { handle: String }, Disconnect { handle: String },
     /// To the proof characteristic, with an answer.
     Write { handle: String, hex: String },
@@ -107,6 +110,8 @@ fn server(code: &str) -> Option<(&str, &str, &str)> {
 }
 
 const LATE_MS: u64 = 300;
+/// How often the server hears of a telephone without a sensor. It does not know whether a page is open on it.
+const REST_LINE_MS: u64 = 5_000;
 type Asked = Rc<RefCell<Vec<Ask>>>;
 enum Ask { Hub(ToHub), Pair(hub_ipc::PairRequest) }
 
@@ -116,7 +121,7 @@ pub struct Phone {
     ui: Monitor, screen: Screen, trace: Trace, last: State, picture: Option<Vec<u8>>, shown: u32, fi: bool, rgba: Vec<u8>,
     asked: Asked, out: Vec<Out>, kept: Kept,
     battery: Option<hub_ipc::Battery>, board: hub_ipc::Board, net: bool, notice: Option<(String, u64)>,
-    start: Option<f64>, prev: u64, sent: u64, told: Option<(bool, Vec<std::mem::Discriminant<Shown>>)>, looks: u32,
+    start: Option<f64>, prev: u64, sent: u64, lined: u64, rested: bool, told: Option<(bool, Vec<std::mem::Discriminant<Shown>>)>, looks: u32,
 }
 
 #[wasm_bindgen]
@@ -130,7 +135,7 @@ impl Phone {
         kept.id.get_or_insert_with(|| hex(&random()[..3]));
         let (sensors, mut lines) = Sensors::new(&kept, near);
         let door: Door = Box::new(move || lines());
-        let feed = Feed::Auto { sim: Sim::new(f.clone(), 1), adapter: External::new(door, f.clone()), live: false, profile: f.clone() };
+        let feed = Feed::sensors_only(External::new(door, f.clone()));
         let screen = Screen::memory(480, 800);
         let ui = Monitor::new().unwrap();
         ui.global::<Tr>().set_fi(fi);
@@ -145,10 +150,11 @@ impl Phone {
         let a = ask(&asked); ui.on_pair(move |on| a(Ask::Pair(if on { P::Open } else { P::Close })));
         let a = ask(&asked); ui.on_give(move |to| a(Ask::Pair(P::Give { to: to.into() })));
         let a = ask(&asked); ui.on_pair_near(move || a(Ask::Pair(P::Accept)));
+        let a = ask(&asked); ui.on_torch(move |on| a(Ask::Pair(P::Torch { on })));
         let a = ask(&asked); ui.on_unpair(move || { a(Ask::Pair(P::Forget)); a(Ask::Pair(P::Close)); a(Ask::Hub(ToHub::UseSimulator)); });
         let out = if new { vec![Out::Keep { text: serde_json::to_string(&kept).expect("plain data") }] } else { vec![] };
         Phone { engine: Engine::new(f.rules(), Ageing::default()), f, feed, sensors, rhythm: Rhythm::default(), ui, screen, trace: Trace::default(), last: State::default(), picture: None, shown: 0, fi, rgba: vec![255; 480 * 800 * 4],
-            asked, out, kept, battery: None, board: Default::default(), net: false, notice: None, start: None, prev: 0, sent: 0, told: None, looks: 0 }
+            asked, out, kept, battery: None, board: Default::default(), net: false, notice: None, start: None, prev: 0, sent: 0, lined: 0, rested: false, told: None, looks: 0 }
     }
     /// 0 down, 1 moved, 2 up; on the picture of 480 x 800.
     pub fn touch(&self, what: u8, x: f32, y: f32) { self.screen.dispatch(match what { 0 => Touch::Down(x, y), 1 => Touch::Move(x, y), _ => Touch::Up(x, y) }); }
@@ -156,7 +162,7 @@ impl Phone {
     pub fn tell(&mut self, text: &str) -> bool {
         match serde_json::from_str(text) {
             Ok(In::Battery { percent, charging, minutes_full, board }) => { self.battery = (percent <= 100).then_some(hub_ipc::Battery { percent, charging, minutes_left: None, minutes_full }); self.sensors.percent = Some(percent).filter(|p| *p <= 100); self.board = board; }
-            Ok(In::Net { up }) => { self.net = up; self.sensors.net(up); }
+            Ok(In::Net { up }) => { if up && !self.net { self.rested = false; } self.net = up; self.sensors.net(up); }
             Ok(i) => self.sensors.tell(i),
             Err(_) => return false,
         }
@@ -214,7 +220,7 @@ impl Phone {
                 _ => {}
             }
         }
-        if let Feed::Auto { adapter, live: true, .. } = &mut self.feed && adapter.emptied() { other |= self.feed.simulator(); }
+        other |= self.feed.emptied();
         if other { self.engine = Engine::new(self.f.rules(), Ageing::default()); self.trace.forget(); changed = true; }
         self.engine.tick(now);
         changed |= !self.engine.take_log().is_empty();
@@ -230,7 +236,10 @@ impl Phone {
             let rest = State { hub_version: env!("CARGO_PKG_VERSION").into(), battery: self.battery.clone(), board: self.board.clone(), around: self.sensors.around.clone(), notice: self.notice.as_ref().map(|n| n.0.clone()), screen: true, remote: { use hub_ipc::RemoteWhat::*; if self.sensors.remote { vec![Pair, Release, Show] } else { vec![] } }, ..Default::default() };
             self.last = hub::state(&self.engine, &self.f, &mut self.feed, now, 0, rest);
             self.trace.know(&self.last);
-            if self.net { self.line(&FromHub::State(self.last.clone())); }
+            // without a sensor there is hardly anything to tell the server
+            let rests = self.feed.rests() && self.last.alerts.is_empty();
+            if self.net && (!rests || !self.rested || now - self.lined >= REST_LINE_MS) { self.lined = now; self.line(&FromHub::State(self.last.clone())); }
+            self.rested = rests;
         }
         // a source that has just changed is told before its first samples
         for w in &waves {
@@ -255,6 +264,12 @@ impl Phone {
     pub fn orders(&mut self) -> String { if self.out.is_empty() { "[]".into() } else { serde_json::to_string(&std::mem::take(&mut self.out)).expect("plain data") } }
     /// What is alarming and not acknowledged, for the telephone's own notice while the screen is out of sight; empty: nothing.
     pub fn alarm(&self) -> String { self.last.alerts.iter().filter(|a| a.phase != "acknowledged").map(|a| a.text.get(self.fi)).collect::<Vec<_>>().join(", ") }
+    /// The hub's alarm lamp, for a strip of light at the edge of the page: empty, or `low`, `medium` or `high`, with ` dark` after it in the
+    /// dark half of its flashing, which keeps the screen's time.
+    pub fn lamp(&self) -> String {
+        let Some(l) = &self.last.lamp else { return String::new() };
+        if self.last.lamp_flashing && !lit(l, self.prev) { format!("{l} dark") } else { l.clone() }
+    }
     /// 48 000 samples a second, -1..1.
     pub fn sound(priority: &str, volume: f32) -> Vec<f32> { samples(match priority { "high" => Priority::High, "medium" => Priority::Medium, _ => Priority::Low }, volume) }
 }
@@ -267,7 +282,7 @@ impl Phone {
             ToHub::PauseAudio => { let _ = self.engine.pause_audio(who, now); }
             ToHub::ResumeAudio => self.engine.resume_audio(now),
             ToHub::NextScenario => if let Some(s) = self.feed.sim() { s.next(now); },
-            ToHub::UseSimulator => if self.feed.simulator() { self.engine = Engine::new(self.f.rules(), Ageing::default()); self.trace.forget(); },
+            ToHub::UseSimulator => if self.feed.leave() { self.engine = Engine::new(self.f.rules(), Ageing::default()); self.trace.forget(); },
             // an agent has no way into a telephone
             ToHub::AgentEnabled { .. } => self.say(Text::new("Tekoäly ei pääse puhelimeen", "No AI in the telephone")),
             _ => {}

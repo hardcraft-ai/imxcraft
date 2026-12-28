@@ -5,6 +5,7 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Included under its own licence:
 - Fonts B612 Regular and Bold, SIL Open Font License 1.1 (fonts/OFL.txt)
+- modules/: code for the Linux kernel, GPL-2.0 as marked in each file
 
 Fetched at build time and not part of this repository:
 - Rust crates listed in Cargo.lock. Slint is used under GPL-3.0-only: a distributed binary that contains it

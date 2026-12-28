@@ -5,10 +5,19 @@ A board's screen live in a browser, and what it measured in PostgreSQL. A techno
     board: hub-link  -- wss /ingest, its own token -->  hub-server  -- wss /live -->  browsers: the screen, drawn by the board's own code
                                                              '------- TLS -------->  PostgreSQL + TimescaleDB
 
+- **Bursts while nobody watches.** The last byte of the server's ping tells a board whether a page is open on it. With none, `hub-link`
+  sends what it has once a second, so that the board's radio sleeps in between; a page that opens gets the last five seconds at once and the
+  board is told within a quarter of a second. Nothing is left out either way. A board or a phone that does not read the byte sends as before.
+- **Next to nothing without a sensor.** A board that measures nothing and has no alarm sends its state once in 30 seconds, and every other second while
+  a page is open on it. The first line of a sensor goes out at once. The server waits 75 seconds for such a board, 8 for one that measures.
 - **As it is now.** A message goes to the browsers the moment it comes. The database is written on the side, in batches of a second, and a slow
   browser or network loses messages instead of falling behind. The page shows the measured network delay.
 - **The same picture.** `crates/monitor-web` is `monitor-ui` compiled to WebAssembly: a change to the screen changes both.
 - **Alarms stay at the board.** Browsers cannot acknowledge, silence or set a limit; the server has no such message.
+- **The alarm lamp is on the page.** A bar above the picture shows what the board's state says of its lamp: red, yellow or cyan, flashing
+  at the pace of the screen, and the same in words. A board that has a lamp can follow the same two fields of the state.
+- **A board can show that the server hears it.** While it does, `hub-link` keeps the file `/run/imxcraft/server.json` and writes it again
+  every three seconds; a file that is missing or older than ten seconds means no server. For a light or a mark of the board's own.
 - **Boards call out.** A board needs no open port. It has a token of its own; the server knows only its SHA-256.
 - **Sign-in is the web server's.** hub-server serves the page only to `FRONT`, which must set `X-Authentik-Username` for whoever has signed in
   and clear what the browser sent. `/ingest` goes past the sign-in: the token is checked here.

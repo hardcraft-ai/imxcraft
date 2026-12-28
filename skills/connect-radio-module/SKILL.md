@@ -17,7 +17,7 @@ The adapter is **its own program in its own repository**. It shares no code with
    - `seq` counts lost packets too, so that the trace shows a gap.
    - radio lost: `link up=false`. If the adapter dies, hubd notices by itself.
    - samples are 0..1000 for display; say in your notes what 1000 means in millivolts.
-6. On the board `hubd --source auto` changes from the simulator to the adapter when it says hello (`--source external` never shows the simulator). Run the adapter as a service of its own user that may open only its serial port and the socket.
+6. On the board `hubd --source sensors`, the service's setting, measures nothing until the adapter says hello, and nothing again when its sensor is let go (`--source auto` shows the simulator meanwhile). Run the adapter as a service of its own user that may open only its serial port and the socket.
 7. The banner now says SENSOR DATA and scenarios are refused. Both must be so.
 
 Before a sensor touches a person, ask the user who has allowed it: that can turn a demo into a clinical investigation. Use a signal simulator.

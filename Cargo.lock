@@ -1717,9 +1717,11 @@ dependencies = [
 name = "hub-link"
 version = "0.1.0"
 dependencies = [
+ "hub-ipc",
  "libc",
  "ml-kem",
  "rustls",
+ "serde_json",
  "tungstenite",
 ]
 

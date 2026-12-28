@@ -5,7 +5,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/host-tools.sh"
 BOARD=$(cd "${1:?board directory}" && pwd); shift; LOCAL=; OUT=
 while [ $# -gt 0 ]; do case $1 in --local) LOCAL=$(cd "$2" && pwd);; --out) OUT=$2;; *) echo "unknown: $1"; exit 2;; esac; shift 2; done
-SNAPSHOT=20261224T000000Z; PRODUCT=; DTB=; DTS=; CMDLINE=; SERVICES=; COPY=; DISK=none; DEV_CONSOLE=no; BOOTLOADER=; KERNEL=stable
+SNAPSHOT=20261224T000000Z; PRODUCT=; DTB=; DTS=; CMDLINE=; SERVICES=; COPY=; DISK=none; DEV_CONSOLE=no; BOOTLOADER=; KERNEL=stable; LEAN=no
 . "$BOARD/board.conf"; : "${NAME:?}"; HOSTNAME=${BOARD_HOSTNAME:-$NAME}; PRODUCT=${PRODUCT:-$NAME}
 OUT=${OUT:-$CACHE/out/$NAME}; mkdir -p "$OUT" "$CACHE/work"; W=$(mktemp -d "$CACHE/work/$NAME.XXXXXX")
 MIRROR=https://snapshot.debian.org/archive/debian/$SNAPSHOT
@@ -87,9 +87,9 @@ KEY=$(cat "$HERE/common/packages" "$HERE/vm-init" <(sed "/^fi$/q" "$HERE/stage2.
 [ -e "$BASE.img" ] || base
 mkdir -p "$W/in/board" "$W/in/copy"
 rev() { git -C "$1" describe --always --dirty 2>/dev/null || cat "$1/.revision" 2>/dev/null || echo unknown; }
-{ echo MODE=board; printf 'REVISION=%q\n' "imxcraft $(rev "$HERE"), board $(rev "$BOARD")"; for v in SNAPSHOT NAME HOSTNAME PRODUCT DTB CMDLINE SERVICES DEV_CONSOLE KERNEL; do printf '%s=%q\n' $v "${!v}"; done; } > "$W/in/vars"
-cp "$HERE/stage2.sh" "$W/in/"; cp -r "$HERE/common" "$W/in/"
-for f in packages files modules setup.sh; do [ ! -e "$BOARD/$f" ] || cp -rL "$BOARD/$f" "$W/in/board/"; done
+{ echo MODE=board; printf 'REVISION=%q\n' "imxcraft $(rev "$HERE"), board $(rev "$BOARD")"; for v in SNAPSHOT NAME HOSTNAME PRODUCT DTB CMDLINE SERVICES DEV_CONSOLE KERNEL LEAN; do printf '%s=%q\n' $v "${!v}"; done; } > "$W/in/vars"
+cp "$HERE/stage2.sh" "$HERE/lean.sh" "$W/in/"; cp -r "$HERE/common" "$HERE/lean" "$W/in/"
+for f in packages files modules setup.sh lean.conf lean-files; do [ ! -e "$BOARD/$f" ] || cp -rL "$BOARD/$f" "$W/in/board/"; done
 if [ -d "$BOARD/.copy" ]; then cp -r "$BOARD/.copy/." "$W/in/copy/"; COPY=; fi # collected by build-mac.sh
 for c in $COPY; do mkdir -p "$W/in/copy$(dirname "${c#*:}")"; cp -L "$BOARD/${c%%:*}" "$W/in/copy${c#*:}"; done
 [ -z "$LOCAL" ] || cp -r "$LOCAL" "$W/in/local"
@@ -98,6 +98,13 @@ tar c --owner=0 --group=0 --exclude='._*' --exclude=.DS_Store -C "$W/in" -f "$W/
 step "board $NAME (emulated Arm)"; cp --sparse=always "$BASE.img" "$W/root.img"; vm "$W/root.img" "$W/in.tar"
 step "finishing"; R=$W/root.img
 e2fsck -fy "$R" > "$W/fsck.log" 2>&1 || [ $? -le 1 ] || { cat "$W/fsck.log"; exit 1; }
+if [ "$LEAN" = yes ]; then # the whole Debian was only needed to take this from
+  for f in root.tar sbom.cdx.json; do debugfs -R "dump /var/tmp/lean/$f $W/$f" "$R" 2> /dev/null; done; [ -s "$W/root.tar" ]
+  F=$NAME-lean-rootfs.img; bash "$HERE/pack.sh" "$W/root.tar" "$NAME" "$OUT/$F"; mv "$W/sbom.cdx.json" "$OUT/$NAME-lean-sbom.cdx.json"
+  cp "$W/root.tar" "$OUT/$NAME-lean-root.tar" # for swap.sh: a board that runs takes the same root over the network
+  debugfs -R "dump /etc/imxcraft/packages $OUT/$NAME-lean-packages.txt" "$OUT/$F" 2> /dev/null
+  (cd "$OUT"; sha256sum "$F" > "$F.sha256"); grep -a 'lean root' "$W/vm.log" || true; step "ready: $OUT/$F"; rm -rf "${W:?}"; exit 0
+fi
 tune2fs -L "$NAME" "$R" > /dev/null; resize2fs -M "$R" > /dev/null 2>&1
 B=$(dumpe2fs -h "$R" 2>/dev/null | awk -F: '/^Block count/{print $2*4096}')
 # About 64 MB of room, so that the first start works before the file system has grown

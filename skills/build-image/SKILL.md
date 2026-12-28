@@ -35,3 +35,16 @@ Measure first: `systemd-analyze`, and the largest gaps in `dmesg`. On an i.MX7D 
 - A script in `scripts/init-top` that loads the display drivers beside the rest and writes a raw picture to `/dev/fb0`.
 - `quiet`, and **no `console=tty0`**: start-up text on the display scrolls the picture.
 - The demo's units have `DefaultDependencies=no` and need only a writable root; network and sound come up behind the picture.
+
+## A lean root for boards that ship
+
+`LEAN=yes` in `board.conf` takes only what the board's `lean.conf` names out of the finished Debian: 53 MB instead of 834 MB on one
+instrument, 56 packages instead of 255, no apt, shell login or D-Bus (`image/README.md`, "A lean root"). Do it last, when the whole image works:
+
+1. Build and run the whole image first. List what the board really uses: its services, the programs they start, the modules in `lsmod`.
+2. Name those in the board's `lean.conf`, build, write it to one board and keep a board with the whole image beside it.
+3. `systemctl --failed`, then try every device by hand. What is missing is silent: a camera without its receiver module, a service without its drop-in.
+4. Put what was missing into `lean.conf` and build again. Never mend the board by hand and leave it at that.
+5. A board in use gets the new root without a cable: `swap.sh NAME-lean-root.tar` on the board. The old root stays in `/old`; `swap.sh --back` returns to it.
+
+Say honestly what it gives: a smaller attack surface, fewer packages to follow, a faster start and a faster write. It does not save power.

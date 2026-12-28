@@ -27,6 +27,10 @@ main, #hubs { display: grid; gap: 1rem; } [hidden] { display: none !important; }
 .good::before, .bad::before { content: "● "; } .panel > summary > .good, .good { color: var(--good); } .panel > summary > .bad, .bad { color: var(--bad); }
 .alarm { border: 2px solid var(--warn); border-radius: .5rem; padding: .4rem .7rem; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .9rem; } dt { color: var(--second); } dd { font-variant-numeric: tabular-nums; text-align: right; } dd small { color: var(--second); }
+.lamp { height: .8rem; width: 100%; max-width: 24rem; margin: 0 auto; border-radius: .4rem; background: #1f1812; } .lampsays { display: block; max-width: 24rem; width: 100%; margin: -.6rem auto 0; color: var(--second); }
+.lamp.high { background: #e0352b; } .lamp.medium { background: #f0c000; } .lamp.low { background: #22b8cf; }
+.lamp.flash.high { animation: lamp .5s steps(1) infinite; } .lamp.flash.medium { animation: lamp 2s steps(1) infinite; } @keyframes lamp { 50% { background: #1f1812; } }
+@media (prefers-reduced-motion: reduce) { .lamp.flash { animation: none; } }
 canvas.screen { display: block; width: 100%; max-width: 24rem; margin: 0 auto; aspect-ratio: 480 / 800; background: #1f1812; border-radius: .6rem; }
 .doing { display: flex; flex-wrap: wrap; gap: .5rem; } .said { color: var(--second); } .said:empty { display: none; }
 .sensor dl { justify-content: start; grid-template-columns: auto auto; } .sensor dd { text-align: left; }

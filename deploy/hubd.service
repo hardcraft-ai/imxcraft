@@ -9,7 +9,11 @@ Before=shutdown.target
 # The display driver may load after us: keep trying, never give up
 StartLimitIntervalSec=0
 [Service]
-ExecStart=/usr/local/bin/hubd --source auto --volume 0.2
+# sensors: without one nothing is measured and the screen goes dark. The simulator, for demonstrations without sensors:
+#   echo HUBD_SOURCE=auto > /etc/default/hubd; systemctl restart hubd
+Environment=HUBD_SOURCE=sensors
+EnvironmentFile=-/etc/default/hubd
+ExecStart=/usr/local/bin/hubd --source ${HUBD_SOURCE} --volume 0.2
 Restart=always
 RestartSec=1
 Nice=-10

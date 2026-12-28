@@ -16,6 +16,9 @@ Read `sensors/pico-w/README.md` first (wiring, build, label, what pairing protec
 ## A camera on another board
 `/etc/default/sensor-link` has `CAMERA=` a program that writes 640 x 480 UYVY frames to standard output, upright, until it is stopped. A lens that focuses: let the program step it through near distances, about a third of a second at each. `sensor-link --decode FRAME` tries one frame. Without that file the service does not start, and everything else works. A button of the board: one line `{"t":"toggle"}` to `/run/imxcraft/pair.sock`.
 
+## A lamp beside the camera
+`TORCH=` in the same file: a program that lights the board's lamp when it is run with `on` after it and puts it out with `off`. The screen then has the button "Valo" / "Light" in the camera's picture. `sensor-link` puts the lamp out when the camera stops, when it starts and when it is stopped, so it cannot stay burning: on one board it took 0.2 A. Only the person at the screen lights it: no agent and no page of the server.
+
 ## Pairing by holding the sensor against the hub
 `OPTIONS="--nearby -35"` in `/etc/default/sensor-link`: a sensor heard at -35 dBm or stronger is offered on the screen, and the person answers there or with the board's button. It has to be paired once with its label; with a common `tags.key` (below) once at any hub is enough. The label is then kept in `tags.json`, and sealed on the server. The number is the board's own: record the strength at 1 m, 10 cm and against each side of the board, with a hand round it, and set it between. On an i.MX 7 board: -46 or weaker at 1 to 2 m, -41 at some 10 cm, -22 to -32 against it. Do not compare hubs with each other: at a metre they differed by more than the distance did. Listening takes radio time from Wi-Fi and some power; without the option nothing is listened to.
 

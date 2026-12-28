@@ -7,7 +7,7 @@ description: Show the demo monitor to an audience - pick and start a simulated s
 
 Tools come from the `monitor` MCP server (`.mcp.json`; set `IMX_BOARD` if the board is not 192.168.77.1).
 
-1. `get_device_status`. If the source is not simulated, there are no scenarios: only describe. If a tool answers "AgentSwitchedOff", a person switched the AI off on the device; say so and stop.
+1. `get_device_status`. If the source is not simulated, there are no scenarios: only describe. When no sensor is paired, a person can turn the simulator on: `echo HUBD_SOURCE=auto > /etc/default/hubd; systemctl restart hubd` on the board, and remove the file afterwards. If a tool answers "AgentSwitchedOff", a person switched the AI off on the device; say so and stop.
 2. Tell the audience: simulated data, a demonstration.
 3. `start_scenario`, then read `get_values` and `list_alerts` every few seconds. `list_scenarios` tells what there is. Times to expect in the greenhouse: sensor-off 2 s, radio-loss 2 s (values vanish after 10 s), heat about 20 s, drought about 50 s.
 4. When the alarm comes: `explain_alarm_rule`, then `show_text` with one sentence of facts, at most 130 characters, in the audience's language.

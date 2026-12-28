@@ -29,7 +29,8 @@ impl Trace {
     /// Which traces there are; before their first samples nothing is drawn.
     pub fn know(&mut self, s: &State) { if self.names != s.traces { self.names = s.traces.clone(); self.showing.clear(); } }
     pub fn forget(&mut self) { self.queue.clear(); self.pen_us = 0; }
-    pub fn wipe(&mut self, screen: &mut Screen) { self.sweep.wipe(screen); }
+    /// What lies over the trace stays: nothing would paint it again.
+    pub fn wipe(&mut self, screen: &mut Screen) { if self.covered { self.sweep.restart(); } else { self.sweep.wipe(screen); } }
     /// `cover`: something lies over the trace; it goes on behind it and returns with an empty sheet. `ok`: the hub is heard.
     pub fn draw(&mut self, last: &State, cover: bool, ok: bool, mono: u64, screen: &mut Screen) {
         if cover != self.covered { self.covered = cover; self.sweep.restart(); }
@@ -46,7 +47,7 @@ impl Trace {
 }
 /// What must not stay on the screen when the hub is silent.
 pub fn silent(last: &mut State) { last.values.clear(); last.alerts.clear(); last.battery = None; last.wifi = None; last.notice = None; last.around.clear(); last.update = last.update.take().filter(|u| u.phase.busy()); last.agent.text = None; last.agent.proposal = None; }
-pub fn covers(last: &State) -> bool { last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
+pub fn covers(last: &State) -> bool { last.source == "none" || last.agent.text.is_some() || last.agent.proposal.is_some() || last.notice.is_some() || last.update.is_some() }
 
 /// What stands at a place of the screen.
 fn reading(s: &State, place: &str, fi: bool) -> Reading {
@@ -64,6 +65,8 @@ fn number(x: f32, v: &hub_ipc::Value, fi: bool) -> (String, String) {
     let t = if v.decimals > 0 && x.abs() < 9.95 { format!("{x:.1}") } else { format!("{x:.0}") };
     (if fi { t.replace('.', ",") } else { t }.replace('-', "–"), unit.clone())
 }
+/// The lit half of what flashes: 2 Hz for high, 0.5 Hz for medium, steady for low (ALM-24). The same for whatever shows an alarm beside the screen.
+pub fn lit(priority: &str, mono: u64) -> bool { match priority { "high" => mono % 500 < 250, "medium" => mono % 2_000 < 1_000, _ => true } }
 /// Puts the pairing view on the screen; `picture` gives the camera's newest, [`hub_ipc::PREVIEW_W`] x [`hub_ipc::PREVIEW_H`] RGB.
 pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl FnOnce() -> Option<Vec<u8>>) {
     // a question of its own, in the window of those around
@@ -74,6 +77,7 @@ pub fn show_pairing(ui: &Monitor, p: &PairState, shown: &mut u32, picture: impl 
     ui.set_pair_sensor(p.sensor.as_str().into());
     ui.set_pair_phase(match p.phase { PairPhase::Closed => "", PairPhase::Looking => "looking", PairPhase::OtherCode => "other_code", PairPhase::Connecting => "connecting", PairPhase::Paired => "paired", PairPhase::Refused => "refused", PairPhase::NotFound => "not_found", PairPhase::NoCamera => "no_camera", PairPhase::Full => "full", PairPhase::TagTied => "tag_tied", PairPhase::TagUnknown => "tag_unknown", PairPhase::TagChanges => "tag_changes", PairPhase::Already => "already", PairPhase::Moved => "moved", PairPhase::Near => "near", PairPhase::Updating => "updating", PairPhase::Giving => "giving", PairPhase::Given => "given", PairPhase::GivenPart => "given_part", PairPhase::Beside => "" }.into());
     ui.set_pair_hub(p.hub.as_str().into()); ui.set_pair_done(p.done as i32); ui.set_pair_all(p.all as i32);
+    ui.set_pair_torch_there(p.torch.is_some()); ui.set_pair_torch_on(p.torch == Some(true));
     if !p.open { if ui.get_pair_seen() { ui.set_pair_seen(false); ui.set_pair_picture(Default::default()); } return; }
     if p.frame == *shown { return; }
     *shown = p.frame;
@@ -190,8 +194,7 @@ pub fn show(ui: &Monitor, last: &State, mono: u64, (hour, minute): (i32, i32), f
     match same.get((mono / 2_000) as usize % same.len().max(1)) {
         Some(a) => {
             ui.set_priority(a.priority.as_str().into()); ui.set_phase(a.phase.as_str().into()); ui.set_alarm_id(a.id as i32); ui.set_alarm_text(a.text.get(fi).into()); ui.set_more(last.alerts.len() as i32 - 1);
-            // 2 Hz for high, 0.5 Hz for medium, steady for low (ALM-24)
-            ui.set_blink_on(match a.priority.as_str() { "high" => mono % 500 < 250, "medium" => mono % 2_000 < 1_000, _ => true });
+            ui.set_blink_on(lit(&a.priority, mono));
         }
         None => { ui.set_alarm_id(0); ui.set_phase("".into()); }
     }
@@ -222,6 +225,30 @@ mod tests {
     #[test] fn numbers_fit_the_tile() {
         let v = Value { thousands: Some("klx".into()), show: "lx".into(), decimals: 1, ..Default::default() };
         assert_eq!([0.0, 9.96, 364.2, 999.6, 12_345.0, -3.24].map(|x| number(x, &v, true)), [("0,0", "lx"), ("10", "lx"), ("364", "lx"), ("1,0", "klx"), ("12", "klx"), ("–3,2", "lx")].map(|(a, b)| (a.to_string(), b.to_string())));
+    }
+    #[test] fn the_lamp_has_a_button_where_there_is_one_while_the_camera_looks() {
+        let s = State { source: "live".into(), ..state(None, AgentView::default()) };
+        let (mut screen, ui, asked) = (Screen::memory(480, 800), Monitor::new().unwrap(), std::rc::Rc::new(std::cell::RefCell::new(vec![])));
+        let a = asked.clone(); ui.on_torch(move |on| a.borrow_mut().push(Some(on)));
+        let a = asked.clone(); ui.on_pair(move |_| a.borrow_mut().push(None));
+        ui.show().unwrap();
+        let draw = |screen: &mut Screen, phase, torch, name: &str| { show(&ui, &s, 0, (12, 0), true); show_pairing(&ui, &PairState { open: true, phase, torch, ..Default::default() }, &mut 0, || None); screen.draw_ui(); if let Ok(d) = std::env::var("PICTURES") && !name.is_empty() { screen.save_ppm(&format!("{d}/{name}.ppm")).unwrap(); } screen.ram.clone() };
+        let touch = |screen: &mut Screen, x: f32, y: f32| { screen.dispatch(panel::Touch::Down(x, y)); screen.dispatch(panel::Touch::Up(x, y)); };
+        let none = draw(&mut screen, PairPhase::Looking, None, "");
+        let off = draw(&mut screen, PairPhase::Looking, Some(false), "torch-off");
+        touch(&mut screen, 390.0, 500.0);
+        let on = draw(&mut screen, PairPhase::Looking, Some(true), "torch-on");
+        touch(&mut screen, 390.0, 500.0);
+        // the button asks for the other state and leaves the window open
+        assert_eq!(*asked.borrow(), [Some(true), Some(false)]);
+        // nothing but the button's own place changes: 150 x 80 at (314, 461)
+        for (a, b) in [(&none, &off), (&off, &on)] {
+            let d: Vec<_> = (0..800 * 480).filter(|&i| a[i] != b[i]).map(|i| (i % 480, i / 480)).collect();
+            assert!(!d.is_empty() && d.iter().all(|&(x, y)| (314..464).contains(&x) && (461..541).contains(&y)), "{:?}", d.first());
+        }
+        // no button once the camera is done, whatever the lamp does
+        assert!(draw(&mut screen, PairPhase::Connecting, Some(true), "") == draw(&mut screen, PairPhase::Connecting, None, ""));
+        assert_eq!((lit("high", 249), lit("high", 250), lit("medium", 999), lit("medium", 1_000), lit("low", 1_234)), (true, false, true, false, true));
     }
     #[test] fn pairing_leaves_alarms_and_buttons_uncovered() {
         for (p, colour) in ALARM {
@@ -277,6 +304,30 @@ mod tests {
         }
         let ask = AgentView { proposal: Some(Proposal { id: 1, text: "Ovi avattiin".into() }), ..Default::default() };
         assert!(render(&State { update: u(UpdatePhase::Available, None), ..state(None, ask.clone()) }, true).ram == render(&state(None, ask), true).ram);
+    }
+    #[test] fn without_a_sensor_the_screen_tells_how_to_bring_one() {
+        for fi in [true, false] {
+            let bare = State { source: "none".into(), scenario: None, scenario_name: None, battery: Some(hub_ipc::Battery { percent: 73, charging: false, minutes_left: Some(900), minutes_full: None }), wifi: Some(hub_ipc::Wifi { connected: true, dbm: Some(-52) }), ..state(None, AgentView::default()) };
+            let q = render(&bare, fi);
+            if let Ok(p) = std::env::var("PICTURES") { q.save_ppm(&format!("{p}/no-sensor-{}.ppm", if fi { "fi" } else { "en" })).unwrap(); }
+            // no number of an earlier sensor shows through, whatever the values say
+            let mut other = bare.clone(); other.values[0].value = Some(12.0);
+            assert!(q.ram[228 * 480..648 * 480] == render(&other, fi).ram[228 * 480..648 * 480] && covers(&bare));
+            // the device's own words, an alarm and a hub that is silent are seen all the same
+            assert!(render(&State { notice: Some("x".into()), ..bare.clone() }, fi).ram != q.ram);
+            assert!(render(&State { alerts: state(Some(("high", "active")), AgentView::default()).alerts, ..bare }, fi).ram[130 * 480..226 * 480] != q.ram[130 * 480..226 * 480]);
+        }
+    }
+    /// The screen goes dark with an empty sheet for the trace. What lay over the trace must be there when the light comes back.
+    #[test] fn going_dark_leaves_what_lies_over_the_trace() {
+        let bare = State { source: "none".into(), ..state(None, AgentView::default()) };
+        let (mut q, mut t) = (render(&bare, true), Trace::default());
+        let before = q.ram.clone();
+        t.draw(&bare, covers(&bare), true, 100, &mut q); t.wipe(&mut q);
+        assert!(q.ram == before);
+        let live = state(None, AgentView::default());
+        t.draw(&live, covers(&live), true, 200, &mut q); t.wipe(&mut q);
+        assert!(q.ram != before);
     }
     #[test] fn a_fourth_value_takes_a_place_of_its_own() {
         let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("left", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(Value { number: 2, ..value("fourth", v, how) }); } render(&s, true) };

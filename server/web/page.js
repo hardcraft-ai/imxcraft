@@ -4,16 +4,16 @@
 // are handled on the device only.
 import { Radar } from './map.js';
 const fi = !new URLSearchParams(location.search).has('en'), $ = id => document.getElementById(id);
-const S = fi ? { title: 'i.MX-hubit', server: 'Yhteys palvelimeen', noserver: 'Ei yhteyttä palvelimeen', demo: 'Teknologiademo. Hälytyksiä hoidetaan vain laitteella.', live: 'Suora yhteys', off: 'Ei yhteyttä laitteeseen', hub: 'Hubi', screen: 'Näyttö', history: 'Mittaushistoria', events: 'Tapahtumat', log: 'Loki', program: 'Ohjelma', remote: 'Etäkäyttö',
-  battery: 'Akku', left: 'jäljellä', charging: 'latautuu', full: 'täynnä', fullin: 'täynnä', delay: 'Verkon viive', source: 'Lähde', version: 'Ohjelmaversio', wifioff: 'ei yhteyttä', sim: 'Simulaattori', simtext: 'Simuloitu data', nosensor: 'Ei kytkettyjä antureita. Pariton anturi löytyy sivun alareunasta, jos se kuuluu.',
+const S = fi ? { title: 'i.MX-hubit', server: 'Yhteys palvelimeen', noserver: 'Ei yhteyttä palvelimeen', demo: 'Teknologiademo. Hälytyksiä hoidetaan vain laitteella.', live: 'Suora yhteys', off: 'Ei yhteyttä laitteeseen', hub: 'Hubi', screen: 'Näyttö', lamp: (p, f) => p ? `Hälytysvalo: ${{ high: 'punainen', medium: 'keltainen', low: 'syaani' }[p] ?? p}${f ? ', vilkkuu' : ''}` : 'Hälytysvalo: ei pala', history: 'Mittaushistoria', events: 'Tapahtumat', log: 'Loki', program: 'Ohjelma', remote: 'Etäkäyttö',
+  battery: 'Akku', left: 'jäljellä', charging: 'latautuu', full: 'täynnä', fullin: 'täynnä', delay: 'Verkon viive', source: 'Lähde', version: 'Ohjelmaversio', wifioff: 'ei yhteyttä', sim: 'Simulaattori', none: 'ei anturia', simtext: 'Simuloitu data', nosensor: 'Ei kytkettyjä antureita. Pariton anturi löytyy sivun alareunasta, jos se kuuluu.',
   loose: 'Vapaat anturit', link: 'Yhteys', signal: 'Voimakkuus', lost: 'Paketteja hukkunut', cut: 'yhteys poikki, etsitään', gone: 'ei löytynyt', nohist: 'Ei tallennettuja mittauksia tältä ajalta.', noev: 'Ei tapahtumia tältä ajalta.', nodb: 'Historiaa ei juuri nyt saada. Livekuva toimii silti.', heardby: 'Kuuluu hubeihin', nobody: 'Ei kuulu enää',
   st: { stale: 'vanhentunut', sensor_off: 'anturi irti', invalid: 'ei kelpaa', too_old: 'ei tuoretta tietoa', questionable: 'epävarma' }, alarms: n => n === 1 ? '1 hälytys' : `${n} hälytystä`,
   pair: h => `Parita: ${h}`, move: h => `Siirrä: ${h}`, release: 'Irrota', camera: 'Avaa QR-paritus', close: 'Sulje QR-paritus', show: 'Näytä mikä laite', update: v => `Päivitä versioon ${v}`, restart: 'Käynnistä uudelleen', picture: 'Tallenna kuva', getlog: 'Hae loki', savelog: 'Tallenna loki',
   sure: h => `Käynnistetäänkö ${h} uudelleen? Mittaus katkeaa hetkeksi.`, blocked: { sensor: 'Päivitys odottaa: irrota ensin anturit.', battery: 'Päivitys odottaa: akku on vähissä.' },
   is: { asked: 'Pyyntö lähti', looking: 'QR-paritus auki laitteella', connecting: 'Yhdistetään anturiin', done: 'Valmis', unknown: 'Hubit eivät tunne anturia. Parita se ensin QR-koodilla.', not_found: 'Anturia ei löytynyt', refused: 'Anturi ei hyväksynyt paritusta', full: 'Hubissa on jo suurin määrä antureita', no_camera: 'Kamera ei käynnistynyt', updating: 'Hubin päivitys on kesken', closed: 'Paritus päättyi', no: 'Hubi ei salli tätä nyt', alarm: 'Hubissa on hälytys. Hoida se ensin laitteella.', failed: 'Pyyntö ei mennyt perille' },
   map: 'Etäisyydet', from: 'Keskellä', note: 'Etäisyys on arvio mainosviestien voimakkuudesta: seinä, käsi tai laitteen asento muuttaa sitä helposti kaksinkertaiseksi. Suunta ei ole todellinen. Leveä vaalea jana näyttää epävarmuuden ja viiva anturin viime hetkien kulun.' }
-: { title: 'i.MX hubs', server: 'Connected to the server', noserver: 'No connection to the server', demo: 'Technology demo. Alarms are handled on the device only.', live: 'Live', off: 'The device is not connected', hub: 'Hub', screen: 'Screen', history: 'History', events: 'Events', log: 'Log', program: 'Program', remote: 'Remote use',
-  battery: 'Battery', left: 'left', charging: 'charging', full: 'full', fullin: 'full in', delay: 'Network delay', source: 'Source', version: 'Version', wifioff: 'not connected', sim: 'Simulator', simtext: 'Simulated data', nosensor: 'No sensors paired. One that is heard but free is at the foot of the page.',
+: { title: 'i.MX hubs', server: 'Connected to the server', noserver: 'No connection to the server', demo: 'Technology demo. Alarms are handled on the device only.', live: 'Live', off: 'The device is not connected', hub: 'Hub', screen: 'Screen', lamp: (p, f) => p ? `Alarm lamp: ${{ high: 'red', medium: 'yellow', low: 'cyan' }[p] ?? p}${f ? ', flashing' : ''}` : 'Alarm lamp: off', history: 'History', events: 'Events', log: 'Log', program: 'Program', remote: 'Remote use',
+  battery: 'Battery', left: 'left', charging: 'charging', full: 'full', fullin: 'full in', delay: 'Network delay', source: 'Source', version: 'Version', wifioff: 'not connected', sim: 'Simulator', none: 'no sensor', simtext: 'Simulated data', nosensor: 'No sensors paired. One that is heard but free is at the foot of the page.',
   loose: 'Free sensors', link: 'Link', signal: 'Strength', lost: 'Packets lost', cut: 'link lost, searching', gone: 'not found', nohist: 'Nothing was recorded in this time.', noev: 'No events in this time.', nodb: 'History is not available just now. The live picture still works.', heardby: 'Heard by', nobody: 'Not heard any more',
   st: { stale: 'old', sensor_off: 'sensor off', invalid: 'not valid', too_old: 'nothing recent', questionable: 'uncertain' }, alarms: n => n === 1 ? '1 alarm' : `${n} alarms`,
   pair: h => `Pair to ${h}`, move: h => `Move to ${h}`, release: 'Let go', camera: 'Open QR pairing', close: 'Close QR pairing', show: 'Show which device', update: v => `Update to ${v}`, restart: 'Restart', picture: 'Save picture', getlog: 'Get log', savelog: 'Save log',
@@ -134,7 +134,7 @@ class Hub {
     const me = panel(`me ${name}`, 'me', true, S.hub), column = el('div', null, 'column'); me.body.classList.add('stack');
     this.alarms = el('div', null, 'alarm'); this.facts = el('dl'); this.doing = el('div', null, 'doing'); this.said = el('p', null, 'said'); this.said.setAttribute('role', 'status');
     const screen = panel(`screen ${name}`, 'stack-panel', true, S.screen); this.canvas = el('canvas', null, 'screen'); this.canvas.width = 480; this.canvas.height = 800; this.canvas.setAttribute('role', 'img'); this.canvas.setAttribute('aria-label', `${S.screen}, ${name}`);
-    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }); screen.body.classList.add('stack'); screen.body.append(this.canvas, button(S.picture, () => this.canvas.toBlob(b => save(`${name}-${stamp()}.png`, b)))); eye.observe(this.canvas);
+    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }); this.lamp = el('div', null, 'lamp'); this.lamp.setAttribute('role', 'img'); this.lampsays = el('small', null, 'lampsays'); screen.body.classList.add('stack'); screen.body.append(this.lamp, this.lampsays, this.canvas, button(S.picture, () => this.canvas.toBlob(b => save(`${name}-${stamp()}.png`, b)))); eye.observe(this.canvas);
     me.body.append(this.alarms, this.facts, this.doing, this.said, screen.box);
     this.list = el('div', null, 'sensors'); this.empty = el('p', S.nosensor, 'empty');
     this.history = new History(this, `history ${name}`, n => /^(BATTERY|WIFI|RTT|TEMP_|RAIL_|ADV )/.test(n));
@@ -143,7 +143,7 @@ class Hub {
     column.append(this.empty, this.list, this.history.panel.box, ev.box, lg.box); p.body.append(me.box, column); $('hubs').append(p.box);
     this.view = null; this.connect();
   }
-  live() { return this.open && this.net.online && performance.now() - this.heard < 3000; }
+  live() { return this.open && this.net.online && performance.now() - this.heard < (this.state?.source === 'none' ? 12000 : 3000); } // without a sensor a hub speaks seldom
   can(what) { return !!this.state?.remote?.includes(what); }
   async ask(what, sensor) {
     const say = t => { for (const e of [this.said, sensor?.said]) if (e) put(e, sensor && e === this.said ? `${N.sensor} ${sensor.id.slice(-4)}: ${t}` : t); };
@@ -186,8 +186,11 @@ class Hub {
     this.alarm.hidden = this.alarms.hidden = !all.length || s.source === 'sim'; put(this.alarm, all.length ? S.alarms(all.length) : '');
     once(this.alarms, all.map(a => [a.text, a.phase]), () => all.map(a => el('p', a.text[fi ? 'fi' : 'en'])));
     const way = s && this.net.rtt_ms != null && this.rtt != null ? (this.net.rtt_ms + this.rtt) / 2 : null, fact = (k, v, m) => { const d = el('dd', v); if (m) d.append(el('br'), el('small', m)); return [el('dt', k), d]; };
-    once(this.facts, [b, w, way && Math.round(way), s?.source, s?.source_version, s?.hub_version], () => !s ? [] : [...(b ? fact(S.battery, `${b.percent} %`, more) : []), ...(w ? fact('Wi-Fi', w.dbm != null ? `${num(w.dbm)} dBm` : S.wifioff) : []), ...fact(S.delay, way == null ? '–' : `${num(way)} ms`), ...fact(S.source, s.source === 'live' ? N.sensor : S.sim, s.source_version), ...fact(S.version, s.hub_version)]);
+    once(this.facts, [b, w, way && Math.round(way), s?.source, s?.source_version, s?.hub_version], () => !s ? [] : [...(b ? fact(S.battery, `${b.percent} %`, more) : []), ...(w ? fact('Wi-Fi', w.dbm != null ? `${num(w.dbm)} dBm` : S.wifioff) : []), ...fact(S.delay, way == null ? '–' : `${num(way)} ms`), ...fact(S.source, s.source === 'live' ? N.sensor : s.source === 'none' ? S.none : S.sim, s.source_version), ...fact(S.version, s.hub_version)]);
     this.facts.hidden = !s;
+    // the hub's alarm lamp, as its own state tells it: colour and pace as on the device, and in words
+    const lamp = s?.lamp ?? null, says = s ? S.lamp(lamp, !!s.lamp_flashing) : '', look = `lamp${lamp ? ` ${lamp}` : ''}${s?.lamp_flashing ? ' flash' : ''}`;
+    if (this.lamp.className !== look) this.lamp.className = look; if (this.lamp.getAttribute('aria-label') !== says) this.lamp.setAttribute('aria-label', says); put(this.lampsays, says); this.lamp.hidden = this.lampsays.hidden = !s;
     const u = s?.update, new_ = u?.phase === 'available' && this.can('update') ? u : null, does = [this.looking ? 'close' : 'camera', 'show', 'restart'].filter(d => s && this.can(d));
     once(this.doing, [does, new_?.version, new_?.blocked], () => [...(new_ ? [Object.assign(button(S.update(new_.version), () => this.ask('update')), { disabled: !!new_.blocked })] : []), ...does.map(d => button(S[d], () => this.ask(d))), ...(new_?.blocked ? [el('p', S.blocked[new_.blocked] ?? '', 'empty')] : [])]);
     this.empty.hidden = !s || [...sensors.values()].some(x => x.hub === this); this.lg.box.hidden = !this.can('log') && !this.logs.length;
@@ -273,7 +276,7 @@ function told({ kind, detail: d }) {
   switch (kind) {
     case 'connected': return fi ? 'Laite yhdistyi palvelimeen' : 'The board connected';
     case 'disconnected': return fi ? `Laitteen yhteys katkesi (kesti ${num(d.after_s / 60)} min)` : `The board's connection ended (${num(d.after_s / 60)} min)`;
-    case 'source': return (fi ? 'Lähde: ' : 'Source: ') + (d.source === 'live' ? N.sensor : S.sim);
+    case 'source': return (fi ? 'Lähde: ' : 'Source: ') + (d.source === 'live' ? N.sensor : d.source === 'none' ? S.none : S.sim);
     case 'sensor': return `${fi ? 'Anturi' : 'Sensor'} ${d.id.slice(-4)}: ${{ up: ['yhteys kunnossa', 'link up'], down: ['yhteys poikki, etsitään', 'link lost, searching'], 'given up': ['ei löytynyt, irrotettu', 'not found, let go'] }[d.link]?.[fi ? 0 : 1] ?? ''}`;
     case 'alarm': { const n = d.text?.[fi ? 'fi' : 'en'] || (fi ? `Hälytys ${d.id}` : `Alarm ${d.id}`), p = { active: ['alkoi', 'started'], acknowledged: ['kuitattu laitteella', 'acknowledged on the board'], latched: ['jäi näkyviin', 'latched'], ended: ['päättyi', 'ended'] }[d.phase]; return `${n}: ${p ? p[fi ? 0 : 1] : d.phase}${sim}`; }
     case 'firmware asked': return fi ? `Anturille ${d.sensor.slice(-4)} valittiin ohjelma ${d.version}` : `Program ${d.version} was chosen for sensor ${d.sensor.slice(-4)}`;

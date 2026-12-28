@@ -30,19 +30,39 @@ pub fn me() -> io::Result<Hub> {
     Ok([info[12], info[11], info[10]])
 }
 
+/// Low energy with secure connections only, then power. In this order: the kernel takes the first ones only from a radio that is off
+/// or already so, and low energy has to be there before classic Bluetooth can go.
+const START: [(u16, &str); 4] = [(0x000d, "low energy"), (0x002a, "classic Bluetooth off"), (0x002d, "secure connections"), (0x0005, "power")];
+fn switch(command: u16) -> [u8; 7] { let c = command.to_le_bytes(); [c[0], c[1], 0, 0, 1, 0, (command != 0x002a) as u8] }
+/// Starts the radio on a board that has no bluetoothd (`--own-radio`). What is not started cannot be attacked: classic Bluetooth stays off.
+pub fn start(limit: Duration) {
+    let began = Instant::now();
+    loop {
+        // power takes seconds: the radio gets its program then
+        let failed = match socket(3, 0xffff) { Ok(fd) => START.iter().find_map(|(c, what)| ask_for(&fd, &switch(*c), 10_000).filter(|s| *s == 0).is_none().then_some(*what)), Err(_) => Some("no Bluetooth in the kernel") };
+        match failed {
+            None => return eprintln!("the radio started in {:.1} s", began.elapsed().as_secs_f32()),
+            Some(what) if began.elapsed() > limit => return eprintln!("the radio did not start: {what}"),
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
 fn add(data: &[u8]) -> Vec<u8> {
     let mut p = vec![PLACE, 0, 0, 0, 0, 0, 0, 0, 0, data.len() as u8, 0]; // no flags: not to be connected to; for as long as it is wanted
     p.extend(data);
     [&ADD.to_le_bytes()[..], &0u16.to_le_bytes(), &(p.len() as u16).to_le_bytes(), &p].concat()
 }
 /// Sends a command and gives the status of its answer.
-fn ask(fd: &OwnedFd, m: &[u8]) -> Option<u8> {
+fn ask(fd: &OwnedFd, m: &[u8]) -> Option<u8> { ask_for(fd, m, 50) }
+/// `ms`: how long each of the messages that come before the answer may take.
+fn ask_for(fd: &OwnedFd, m: &[u8], ms: i32) -> Option<u8> {
     // the answers, and whatever else the kernel tells there, are read away
     let mut b = [0u8; 512];
     let mut read = |wait| { let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }; if unsafe { libc::poll(&mut p, 1, wait) } <= 0 { return None; } let n = unsafe { libc::recv(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) }; (n > 0).then(|| b[..n as usize].to_vec()) };
     while read(0).is_some() {}
     let sent = unsafe { libc::send(fd.as_raw_fd(), m.as_ptr().cast(), m.len(), 0) } == m.len() as isize;
-    if sent { (0..8).find_map(|_| answer(&read(50)?, [m[0], m[1]])) } else { None }
+    if sent { (0..8).find_map(|_| answer(&read(ms)?, [m[0], m[1]])) } else { None }
 }
 /// Every 250 ms, not the kernel's 1.28 s: another hub is to find out quickly that it was brought beside this one.
 fn often() -> Vec<u8> {
@@ -72,6 +92,9 @@ fn answer(b: &[u8], to: [u8; 2]) -> Option<u8> { match b { [1 | 2, 0, _, _, _, _
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn starts_low_energy_only() {
+        assert_eq!(START.map(|(c, _)| switch(c)), [[0x0d, 0, 0, 0, 1, 0, 1], [0x2a, 0, 0, 0, 1, 0, 0], [0x2d, 0, 0, 0, 1, 0, 1], [5, 0, 0, 0, 1, 0, 1]]);
+    }
     #[test] fn asks_as_the_kernel_reads() {
         let d = AboutHub { id: [1, 2, 3], ..Default::default() }.packet();
         let m = add(&d);

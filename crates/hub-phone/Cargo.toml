@@ -14,7 +14,6 @@ firmware = { path = "../firmware" }
 hub = { path = "../hub" }
 hub-core = { path = "../hub-core" }
 hub-ipc = { path = "../hub-ipc" }
-hub-sim = { path = "../hub-sim" }
 monitor-ui = { path = "../monitor-ui" }
 pairing = { path = "../pairing" }
 panel = { path = "../panel" }
@@ -28,4 +27,5 @@ wasm-bindgen = "0.2"
 web-time = "1"
 
 [dev-dependencies]
+hub-sim = { path = "../hub-sim" }
 ed25519-dalek = { version = "2", default-features = false }
