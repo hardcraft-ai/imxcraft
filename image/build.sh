@@ -101,6 +101,7 @@ e2fsck -fy "$R" > "$W/fsck.log" 2>&1 || [ $? -le 1 ] || { cat "$W/fsck.log"; exi
 if [ "$LEAN" = yes ]; then # the whole Debian was only needed to take this from
   for f in root.tar sbom.cdx.json; do debugfs -R "dump /var/tmp/lean/$f $W/$f" "$R" 2> /dev/null; done; [ -s "$W/root.tar" ]
   F=$NAME-lean-rootfs.img; bash "$HERE/pack.sh" "$W/root.tar" "$NAME" "$OUT/$F"; mv "$W/sbom.cdx.json" "$OUT/$NAME-lean-sbom.cdx.json"
+  cp "$W/root.tar" "$OUT/$NAME-lean-root.tar" # for swap.sh: a board that runs takes the same root over the network
   debugfs -R "dump /etc/imxcraft/packages $OUT/$NAME-lean-packages.txt" "$OUT/$F" 2> /dev/null
   (cd "$OUT"; sha256sum "$F" > "$F.sha256"); grep -a 'lean root' "$W/vm.log" || true; step "ready: $OUT/$F"; rm -rf "${W:?}"; exit 0
 fi
