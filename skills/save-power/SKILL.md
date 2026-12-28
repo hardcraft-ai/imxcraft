@@ -58,7 +58,7 @@ The same goes for anything periodic of your own: gather, then send. Latency is w
 3. Wake with `rtcwake -m mem -s 25`. Each test step waits 5 s, so a shorter alarm aborts the next step with "Wakeup pending".
 4. Measure resume time with `pm_print_times` **off**: its lines on a serial console take seconds.
 5. Wake by touch: `wakeup-source` and a **level** interrupt in the device tree. An edge is lost while clocks are stopped.
-6. Disconnect Wi-Fi before sleep and reconnect after it (a script in `/usr/lib/systemd/system-sleep/`, run by `systemctl suspend`). A connection cut by sleep counts as a failure, and the access point ends up on `wpa_supplicant`'s ignore list for minutes.
+6. Disconnect Wi-Fi before sleep and reconnect after it (a script in `/usr/lib/systemd/system-sleep/`, run by `systemctl suspend` or `systemctl start suspend.target`; a lean root has only the latter). A connection cut by sleep counts as a failure, and the access point ends up on `wpa_supplicant`'s ignore list for minutes.
 7. Afterwards check screen, touch, sound, network and the alarm log.
 
 **A monitor that raises alarms must not suspend while it monitors.** Dim the display instead, and let suspend be a state that a person chooses.

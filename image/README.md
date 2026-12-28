@@ -82,6 +82,8 @@ What to know:
 - BusyBox runs its own applets before `PATH`, so in a shell `depmod` and `modprobe` are BusyBox's. Its `depmod` does not write the binary
   index that udev reads: on the board use `/usr/sbin/depmod -a`. `reboot` is BusyBox's too and only signals systemd: use `systemctl reboot`.
 - Without D-Bus, `systemctl` talks to systemd directly. It prints that the bus is not there and then does what was asked.
+  The exception is sleep: `systemctl suspend` asks logind, which is not there, and nothing happens. Use `systemctl start suspend.target`,
+  and set the alarm with `echo +25 > /sys/class/rtc/rtc0/wakealarm` (no `rtcwake`). No `nohup` either: `setsid`.
 - Bluetooth without `bluetoothd`: the program that uses the radio starts it itself (`sensor-link --own-radio`).
 - Something set by a write to `/sys` at start may come before its driver: use a udev rule on the driver's `bind`, not `tmpfiles.d`.
 - After the first start check `systemctl --failed`, then every device the board has: display, touch, sound, camera, radios. A missing
