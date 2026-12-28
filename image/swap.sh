@@ -8,7 +8,7 @@ set -e
 KEEP="etc/imxcraft/name etc/imxcraft/product etc/imxcraft/remote etc/imxcraft/update.pub etc/imxcraft/tags.key etc/imxcraft/log-units etc/imxcraft/profile.json
  etc/default/hub-link etc/hostname etc/machine-id etc/wpa_supplicant root/.ssh/authorized_keys var/lib/imxcraft opt/imxcraft
  usr/local/bin/hubd usr/local/bin/monitor-ui usr/local/bin/mcpd usr/local/bin/sensor-link usr/local/bin/hub-link usr/local/bin/nfc-tags usr/local/bin/hubctl usr/local/sbin/imxcraft-update
- home/imxagent/.ssh/authorized_keys $(cd / && ls etc/systemd/system/hubd.service etc/systemd/system/monitor-ui.service etc/systemd/system/monitor-ui.service.d/*.conf etc/systemd/system/sensor-link.service etc/systemd/system/hub-link.service etc/systemd/system/nfc-tags.service etc/systemd/system/imxcraft-update.service 2>/dev/null)
+ home/imxagent/.ssh/authorized_keys $(cd / && ls etc/systemd/system/hubd.service etc/systemd/system/monitor-ui.service etc/systemd/system/sensor-link.service etc/systemd/system/hub-link.service etc/systemd/system/nfc-tags.service etc/systemd/system/imxcraft-update.service 2>/dev/null)
  $(cd / && for u in hubd monitor-ui sensor-link hub-link nfc-tags imxcraft-update; do ls etc/systemd/system/multi-user.target.wants/$u.service; done 2>/dev/null)"
 B=/tmp/busybox.swap; cp "$(command -v busybox)" $B # on its own file system and without libraries: works while everything else moves
 DIRS="bin sbin lib usr etc var root home opt boot vmlinuz initrd.img"
