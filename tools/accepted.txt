@@ -1,0 +1,19 @@
+# What `tools/bom.py check --accepted tools/accepted.txt` passes over, and why. One a line: the number and the reason.
+# Looked at 2026-12-28. When the part is updated the line goes: a number that matches nothing is told by the check.
+
+# crypto-bigint 0.5.5, in the sensor's program by way of trouble-host -> p256 0.13
+RUSTSEC-2026-0387 the sensor makes a new key for every pairing, so what a pairing's timing gives away is worth nothing after it; goes when trouble-host takes p256 0.14
+
+# heapless 0.8.0, in the sensor's program by way of embassy-sync 0.7, which uses its Deque, BinaryHeap and Vec only
+RUSTSEC-2026-0574 embassy-sync has no sorted lists
+RUSTSEC-2026-0575 embassy-sync has no Spsc queue
+RUSTSEC-2026-0576 embassy-sync has no IndexMap
+RUSTSEC-2026-0577 needs a Drop that panics and a program that goes on after it; the sensor's restarts on a panic
+RUSTSEC-2026-0578 embassy-sync has no sorted lists
+RUSTSEC-2026-0579 embassy-sync does not make a Deque out of an array
+RUSTSEC-2026-0580 embassy-sync has no pools
+RUSTSEC-2026-0581 embassy-sync does not call make_contiguous
+RUSTSEC-2026-0582 embassy-sync has no IndexMap
+
+# zbus 5.19.0, only named in Cargo.lock: no program is built with it (`cargo tree --target all -i zbus` prints nothing)
+RUSTSEC-2026-0724 in no program: a choice of the desktop window library that is not taken

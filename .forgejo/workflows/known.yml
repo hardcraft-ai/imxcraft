@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Every morning: is something new known about the parts that the programs are made of? Red when there is a version without it.
+name: known vulnerabilities
+on:
+  schedule:
+    - cron: '20 4 * * *'
+  push:
+    paths: ['**/Cargo.lock', 'tools/bom.py', 'tools/accepted.txt', '.forgejo/workflows/known.yml']
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/bom.py check --accepted tools/accepted.txt $(git ls-files '*Cargo.lock')

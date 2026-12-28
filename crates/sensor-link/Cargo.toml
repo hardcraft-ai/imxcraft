@@ -13,4 +13,4 @@ pairing = { path = "../pairing" }
 sensor-proto = { path = "../sensor-proto" }
 serde = { version = "1", features = ["derive"] }
 libc = "0.2"
-rqrr = { version = "0.10", default-features = false }
+rqrr = { version = "0.11", default-features = false }
