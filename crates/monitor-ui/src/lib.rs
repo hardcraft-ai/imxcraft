@@ -29,7 +29,8 @@ impl Trace {
     /// Which traces there are; before their first samples nothing is drawn.
     pub fn know(&mut self, s: &State) { if self.names != s.traces { self.names = s.traces.clone(); self.showing.clear(); } }
     pub fn forget(&mut self) { self.queue.clear(); self.pen_us = 0; }
-    pub fn wipe(&mut self, screen: &mut Screen) { self.sweep.wipe(screen); }
+    /// What lies over the trace stays: nothing would paint it again.
+    pub fn wipe(&mut self, screen: &mut Screen) { if self.covered { self.sweep.restart(); } else { self.sweep.wipe(screen); } }
     /// `cover`: something lies over the trace; it goes on behind it and returns with an empty sheet. `ok`: the hub is heard.
     pub fn draw(&mut self, last: &State, cover: bool, ok: bool, mono: u64, screen: &mut Screen) {
         if cover != self.covered { self.covered = cover; self.sweep.restart(); }
@@ -316,6 +317,17 @@ mod tests {
             assert!(render(&State { notice: Some("x".into()), ..bare.clone() }, fi).ram != q.ram);
             assert!(render(&State { alerts: state(Some(("high", "active")), AgentView::default()).alerts, ..bare }, fi).ram[130 * 480..226 * 480] != q.ram[130 * 480..226 * 480]);
         }
+    }
+    /// The screen goes dark with an empty sheet for the trace. What lay over the trace must be there when the light comes back.
+    #[test] fn going_dark_leaves_what_lies_over_the_trace() {
+        let bare = State { source: "none".into(), ..state(None, AgentView::default()) };
+        let (mut q, mut t) = (render(&bare, true), Trace::default());
+        let before = q.ram.clone();
+        t.draw(&bare, covers(&bare), true, 100, &mut q); t.wipe(&mut q);
+        assert!(q.ram == before);
+        let live = state(None, AgentView::default());
+        t.draw(&live, covers(&live), true, 200, &mut q); t.wipe(&mut q);
+        assert!(q.ram != before);
     }
     #[test] fn a_fourth_value_takes_a_place_of_its_own() {
         let with = |second| { let mut s = state(None, AgentView::default()); s.values[1] = value("left", Some(100.0), "valid"); if let Some((v, how)) = second { s.values.push(Value { number: 2, ..value("fourth", v, how) }); } render(&s, true) };
