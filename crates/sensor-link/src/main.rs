@@ -319,6 +319,7 @@ fn main() {
     // all sensors to another hub, and one that another hub gives
     let (mut giver, mut gift) = (None::<Giver>, None::<Gift>);
     let mut asked = None::<(String, Instant)>; // a tag, until the server has told what it stands for
+    if args.iter().any(|a| a == "--own-radio") { beacon::start(Duration::from_secs(60)); }
     let (radio, heard, mut ear) = match args.iter().position(|a| a == "--nearby") {
         Some(i) => { let (r, h) = first_radio(); (r, Some(h), Ear::new(args.get(i + 1).and_then(|v| v.parse().ok()).expect("--nearby DBM"))) }
         None => (nearby::off(), None, Ear::new(0)),

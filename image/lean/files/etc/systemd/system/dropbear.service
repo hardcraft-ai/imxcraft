@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=SSH, keys only
+After=network.target
+[Service]
+# no passwords, no forwarding of ports either way; the board's key is made at the first connection
+ExecStartPre=/bin/mkdir -p /etc/dropbear
+ExecStart=/usr/sbin/dropbear -F -E -R -s -j -k
+Restart=always
+RestartSec=2
+# a connection that is open is not cut when this restarts
+KillMode=process
+[Install]
+WantedBy=multi-user.target

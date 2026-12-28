@@ -2,6 +2,7 @@
 # Pairs Bluetooth sensors by the QR code on their label. /etc/default/sensor-link gives the board's camera:
 # CAMERA=/usr/local/bin/camera-stream   (writes 640 x 480 UYVY frames to standard output until stopped)
 # OPTIONS="--nearby -35"   (asks about a sensor that is heard this strongly, dBm: held against the board. Measure it on the board)
+#         --own-radio     (a board without bluetoothd: starts the radio itself, low energy only)
 [Unit]
 Description=imxCraft sensor pairing (demo)
 After=bluetooth.service
