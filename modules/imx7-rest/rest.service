@@ -1,0 +1,12 @@
+[Unit]
+Description=Bus clocks from the oscillator once the application is up (imx7-rest)
+# Not during the start: reading from the eMMC takes twice as long at rest. Name your application's unit here
+After=monitor-ui.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sleep 15
+ExecStart=/bin/sh -c 'modprobe imx7-rest; echo 1 > /sys/kernel/imx7_rest/rest'
+ExecStop=/bin/sh -c 'echo 0 > /sys/kernel/imx7_rest/rest'
+[Install]
+WantedBy=multi-user.target

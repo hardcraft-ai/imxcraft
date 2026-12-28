@@ -11,6 +11,7 @@ Start with the display: on a small instrument it can take more than everything e
 |---|---|---|
 | Dimming and turning off the display | a backlight in `/sys/class/backlight` | most of all; see below |
 | Clock and voltage scaling | the core supply in the device tree | some core power, at any load |
+| Buses at rest (i.MX 7) | the kernel module `modules/imx7-rest` | a fifth of the power of a board that is awake with little to do |
 | Suspend to RAM | firmware with PSCI `SYSTEM_SUSPEND`, a wake source | nearly everything; only a Cortex-M4 can go on |
 | Deep idle between tasks | kernel with `CONFIG_CPU_IDLE`; Debian's armhf kernel has it **off** | core leakage; needs an own kernel |
 
@@ -51,6 +52,38 @@ The same goes for anything periodic of your own: gather, then send. Latency is w
 3. Describe that rail with minimum and maximum equal to what the operating points need, `regulator-always-on` and `regulator-boot-on`; add `cpu-supply`. Leave other rails out if they are not known. A lower maximum also rules out the fastest operating point.
 4. Check `scaling_available_frequencies`, the regulator's `microvolts` when idle and when loaded, and `stats/time_in_state` over 10 s.
 
+## Buses at rest (i.MX 7)
+
+Mainline Linux has no bus frequency driver for the i.MX 7: the main AXI bus runs at 332 MHz and AHB at 135 MHz whatever the board does. Computing and
+memory do not use them, only what moves data through them. `modules/imx7-rest` (150 lines, through the kernel's clock framework) takes both from the 24 MHz
+oscillator, and tells the memory controller to put the memory into self-refresh and power-down by itself between uses:
+
+    echo 1 > /sys/kernel/imx7_rest/rest      # 0 = as they were
+
+Measured on one i.MX7Dual instrument with LPDDR3, on battery, 75 s averages taken in turns:
+
+| | as it was | at rest |
+|---|---|---|
+| nothing running, display off | 585 mW | 464 mW |
+| services running, display off | 612 | 488 |
+| services running, display dimmed | 851 | 727 |
+| the memory's own rest on top of that (self-refresh, power-down) | | 16 mW less |
+| 300 MB memory copy | 0.26 s | 0.29 s |
+| a 5 s computing loop | 4.91 s | 5.08 s |
+| a program read cold from the eMMC | 0.19 s | 0.39 s |
+
+Halving the clock of the cores saved 12 mW, a quarter and an eighth no more: an idle core stops its own clock. The switch is where the power is.
+
+1. Copy `modules/imx7-rest` into the board's `modules/` and name it in its `dkms.conf` and in `MODULES` of `lean.conf`; `rest.service` switches it on 15 s
+   after the application, so that the start reads the eMMC at full speed. Switch it off for an update that writes much.
+2. Before trusting it on another board: `clk_summary` must show `main_axi_root_clk` and `ahb_root_clk` at 24 MHz at rest and back at their old rates
+   after, with every service still running; watch the display for a torn picture, play a sound, run the network and a suspend with it on.
+3. Through a suspend the buses are at rest in any case, which matters with a Cortex-M4 that keeps a PLL on (below).
+
+Two traps met on the way. A clock number that the driver does not use (`IMX7D_AHB_CHANNEL_ROOT_CLK`) comes back as no clock at all, and every call on that
+succeeds without doing anything: check the names the module logs when it loads. And the boot loader's PSCI code writes the memory controller's `PWRCTL`
+on the way into and out of suspend, so a board measures differently before and after its first sleep.
+
 ## Suspend
 
 1. `cat /sys/power/mem_sleep` must show `deep`. Have a watchdog open and a way to cold start the board before the first try.
@@ -69,6 +102,8 @@ The small core can keep a serial link or a timer going while the big ones and th
 
 1. Call `power::outlive_linux()` first in `m4_main`, before any port is opened. It gives the core its own clock domain, marks its clocks as needed there and
    takes the core into the chip's decision to sleep. The order matters: the clock controller silently ignores a core that writes for another domain.
+   Of the PLLs it keeps the system PLL only; `power::keep_pll` adds one for a program that needs it. **A PLL kept on runs everything behind it through
+   the sleep**, because Linux marks its own clock gates as needed always.
 2. Give each UART, GPT, PWM, SAI, WDOG, SIM and ENET that the M4 uses to it alone: `uart` does so, others through `power::claim`. **A shared one stops when either core
    sleeps.** The sign: registers answer, but bytes stay in the queue.
 3. Keep program and data in the core's own memory. A touch of the external memory during sleep stops the core until Linux wakes; `Channel` stays away by itself,
@@ -78,6 +113,19 @@ The small core can keep a serial link or a timer going while the big ones and th
 
 Measured on an i.MX7Dual: in 18.0 s, of which Linux was awake 6.1 s, the M4 counted 1801 ticks of 10 ms. In another test it kept a 1 Mbaud
 serial link going through 32 s of sleep.
+
+What the sleep costs, from the battery of the same instrument (the M4 asked the gauge every 10 s, where it ran):
+
+| | mA |
+|---|---|
+| M4 stopped with Linux, nothing kept | 30 |
+| M4 running, every PLL kept (as this library did at first) | 99 |
+| M4 running, system PLL only (as it does now) | 74 |
+| the same with the buses at rest (`imx7-rest`) | 40 |
+| without the system PLL's fractional outputs, which the buses at rest do not use | 36 |
+
+Of the 69 mA between the first two rows the system PLL with the buses behind it was 43 and the memory's PLL 19. Find such a share by releasing one group of
+PLL outputs at a time from a program that takes its orders over the message channel, a timed sleep for each.
 
 ## Battery on the screen
 

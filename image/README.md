@@ -19,7 +19,7 @@ Needed: `gcc` (for `cpp`), `fakeroot`, `rsync`, `curl`, `xz`, `e2fsprogs`, `kmod
 | `board.conf` | name, snapshot date, device tree, kernel command line, services, disk layout |
 | `packages` | Debian packages on top of `common/packages`; `name/trixie-backports` takes the newer version |
 | `files/` | copied to the root of the image |
-| `modules/` | extra kernel modules with `dkms.conf`: built into the image, and again by DKMS when apt brings a new kernel |
+| `modules/` | extra kernel modules with `dkms.conf`: built into the image, and again by DKMS when apt brings a new kernel; `modules/imx7-rest` of this repository is one to copy there (bus clocks at rest, skill `save-power`) |
 | `setup.sh` | runs inside the image at the end, for anything else |
 
 `board.conf` settings: `NAME` (also the file system label), `SNAPSHOT` (a time at snapshot.debian.org), `DTS` (own device tree, compiled
