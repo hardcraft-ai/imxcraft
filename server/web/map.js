@@ -12,6 +12,8 @@ const radius = dbm => IN + Math.max(0, Math.min(1, (MIN - dbm) / (MIN - MAX))) *
 const STEPS = [.1, .2, .3, .5, .7, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20, 30];
 export const said = dbm => { const m = metres(dbm); if (m > 32) return `${W.over} 30 m`; const s = STEPS.reduce((a, b) => Math.abs(Math.log(b / m)) < Math.abs(Math.log(a / m)) ? b : a); return `${W.about} ${s.toLocaleString(FI ? 'fi-FI' : 'en-GB')} m`; };
 const make = (tag, a = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); parent?.append(e); return e; };
+/// A hub whose battery runs low has another colour here too.
+const paint = (mark, power) => mark.setAttribute('fill', power === 'drained' ? 'var(--bad)' : power === 'low' ? 'var(--low)' : 'var(--hub)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 export class Radar {
@@ -23,10 +25,10 @@ export class Radar {
     this.waves = make('g', {}, svg); this.lines = make('g', {}, svg); this.trails = make('g', {}, svg); this.tops = make('g', {}, svg);
     const m = this.middle = make('g', {}, svg); make('rect', { x: C - 17, y: C - 17, width: 34, height: 34, rx: 9, fill: 'var(--hub)' }, m); this.name = make('text', { x: C, y: C + 36, 'text-anchor': 'middle' }, m);
   }
-  /// `hears`: {hub: [{id, name, sensor, dbm, heard, owner, usage}]} by the hubs' names; `ids`: a hub's name by its number.
-  tell(center, hears) {
+  /// `hears`: {hub: [{id, name, sensor, dbm, heard, owner, usage}]} by the hubs' names; `power`: '', 'low' or 'drained'.
+  tell(center, hears, power, percent) {
     if (center !== this.center) { this.center = center; for (const m of this.marks.values()) m.g.remove(), m.trail.remove(), m.line.remove(); this.marks.clear(); }
-    this.name.textContent = center; this.svg.setAttribute('aria-label', W.label(center));
+    this.name.textContent = center + (power ? ` ${percent} %` : ''); paint(this.middle.firstChild, power); this.svg.setAttribute('aria-label', W.label(center));
     this.hears = hears; const now = performance.now(), here = hears[center] ?? [], there = new Set();
     for (const x of here) {
       const key = x.sensor ? x.id : x.name; there.add(key);
@@ -38,7 +40,7 @@ export class Radar {
         if (x.sensor) make('circle', { r: 11, fill: 'var(--mark)' }, g); else make('rect', { x: -13, y: -13, width: 26, height: 26, rx: 7, fill: 'var(--hub)' }, g);
         m.text = make('text', { y: 30, 'text-anchor': 'middle' }, g); this.marks.set(key, m);
       }
-      m.x = x; m.to = radius(x.dbm); m.text.textContent = x.sensor ? `${W.sensor} ${x.id.slice(-4)}` : x.name;
+      m.x = x; m.to = radius(x.dbm); m.text.textContent = x.sensor ? `${W.sensor} ${x.id.slice(-4)}` : x.name + (x.power ? ` ${x.percent} %` : ''); if (!x.sensor) paint(m.g.firstChild, x.power);
       if (!m.old.length || now - m.old.at(-1)[0] > 900) { m.old.push([now, x.dbm]); while (m.old.length > 40) m.old.shift(); }
       if (x.heard === 0 && now - (m.pulse ?? 0) > 1900 && !calm.matches) { m.pulse = now; const c = make('circle', { fill: 'none', stroke: x.sensor ? 'var(--mark)' : 'var(--hub)', 'stroke-width': 2 }, this.waves); this.rise(c, m, now); }
     }

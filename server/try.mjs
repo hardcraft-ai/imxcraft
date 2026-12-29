@@ -20,6 +20,11 @@ const start = Date.now(), T = () => (Date.now() - start) / 1000;
 const SENSORS = [{ id: 'C01122334455', at: t => [2 + 1.8 * Math.sin(t / 9), .6 + .5 * Math.cos(t / 7)], hub: 'HUB-1', since: 0, version: '2.1' }, { id: 'D0AABBCCDDA1', at: () => [3.2, 1.4], hub: null, since: 0, version: '2.0' }];
 const dbm = (a, b) => Math.round(-59 - 20 * Math.log10(Math.max(.05, Math.hypot(a[0] - b[0], a[1] - b[1]))) + 2 * (Math.random() - .5));
 const own = h => SENSORS.filter(s => s.hub === h.name), secs = s => Math.round(T() - s.since);
+// the second hub's battery runs down from 24 % in a minute and is then charged; the telephone's is low
+function battery(h) {
+  const s = T() % 90, p = h === HUBS[1] ? s < 60 ? 24 - Math.floor(s / 2.6) : 5 + Math.floor((s - 60) / 2) : h.phone ? 15 : 41, charging = h === HUBS[0] || h === HUBS[1] && s >= 60;
+  return { percent: p, charging, minutes_full: charging ? 127 : null, minutes_left: charging ? null : p * 9 };
+}
 function state(h) {
   const t = T(), at = p => dbm(h.at, p), word = d => d >= -40 ? 'here' : d >= -62 ? 'near' : d >= -78 ? 'room' : 'far', mine = own(h);
   const around = [...SENSORS.map(s => { const d = at(s.at(t)), o = HUBS.find(x => x.name === s.hub); return { sensor: true, id: s.id, name: '', dbm: d, distance: word(d), heard_s: 0, mine: s.hub === h.name, usage: o ? 'in_use' : 'free', hub: o?.id, hub_name: o?.name, hub_dbm: o ? dbm(o.at, s.at(t)) : null, since_s: secs(s) }; }),
@@ -29,7 +34,7 @@ function state(h) {
   const lamp = h === HUBS[1] ? Math.floor(t / 8) % 4 : 0;
   return { t: 'state', now_ms: Date.now() - start + 1000, mono_ms: 0, source: sim ? 'sim' : 'live', source_version: 'try', hub_version: '0', scenario: sim ? 'stable' : null, link: true, sweep: { fi: '6 s', en: '6 s' }, traces: [{ kind: 'light', label }],
     values: [{ name: 'LUX', unit: 'lx', show: 'lx', mdc: null, label, decimals: 0, place: 'main', tint: 0xf0c060, status: 'valid', value: lux, age_ms: null, low: null, high: null }], alerts: [], sound: null, lamp: [null, 'low', 'medium', 'high'][lamp], lamp_flashing: lamp > 1, audio_pause_left_s: null,
-    battery: { percent: 41, charging: !h.phone, minutes_full: h.phone ? null : 127, minutes_left: 300 }, wifi: { connected: true, dbm: -58 }, sensors: mine.map((s, i) => ({ id: s.id, dbm: at(s.at(t)), sent: 1000, lost: 3, link: true, given_up: false, gives: i ? [] : ['LUX', '~light'] })), around, remote: h.phone ? ['pair', 'release', 'show'] : ['pair', 'release', 'camera', 'close', 'show', 'update', 'restart', 'log'] };
+    battery: battery(h), wifi: { connected: true, dbm: -58 }, sensors: mine.map((s, i) => ({ id: s.id, dbm: at(s.at(t)), sent: 1000, lost: 3, link: true, given_up: false, gives: i ? [] : ['LUX', '~light'] })), around, remote: h.phone ? ['pair', 'release', 'show'] : ['pair', 'release', 'camera', 'close', 'show', 'update', 'restart', 'log'] };
 }
 for (let i = 0; i < 50; i++) try { await fetch(`http://127.0.0.1:${inner}/healthz`); break; } catch { await new Promise(r => setTimeout(r, 100)); }
 for (const h of HUBS.filter(h => !h.off)) (function connect() {
