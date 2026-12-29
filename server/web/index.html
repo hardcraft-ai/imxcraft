@@ -4,7 +4,7 @@
 <meta name="robots" content="noindex"><meta name="theme-color" content="#1f1812"><title>i.MX – hubit</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%233a2e22'/><path d='M3 17h7l3-9 5 17 4-11 2 3h5' fill='none' stroke='%236fe08a' stroke-width='2.5'/></svg>">
 <style>
-:root { --paper:#f4ecdc; --card:#fbf6eb; --inner:#f4ecdc; --line:#dccfb8; --text:#2e251b; --second:#6e5f4c; --mark:#2a6f8f; --hub:#a4541c; --good:#2f7a3e; --bad:#b3261e; --warn:#8a5a00; color-scheme: light; font-size: clamp(15px, 0.45vw + 11.5px, 24px); }
+:root { --paper:#f4ecdc; --card:#fbf6eb; --inner:#f4ecdc; --line:#dccfb8; --text:#2e251b; --second:#6e5f4c; --mark:#2a6f8f; --hub:#a4541c; --good:#2f7a3e; --bad:#b3261e; --warn:#8a5a00; --low:#e3b100; color-scheme: light; font-size: clamp(15px, 0.45vw + 11.5px, 24px); }
 @media (prefers-color-scheme: dark) { :root { --paper:#1f1812; --card:#2a2119; --inner:#33281e; --line:#4a3d30; --text:#f2e8d8; --second:#c4b5a0; --mark:#6fb7d6; --hub:#eda268; --good:#7fd090; --bad:#ff8a80; --warn:#f0c060; color-scheme: dark; } }
 * { box-sizing: border-box; margin: 0; }
 body { background: var(--paper); color: var(--text); font: 1rem/1.45 system-ui, sans-serif; padding: max(.8rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 2rem max(1rem, env(safe-area-inset-left)); }
@@ -24,6 +24,9 @@ main, #hubs { display: grid; gap: 1rem; } [hidden] { display: none !important; }
 .body { padding: 0 1rem 1rem; } .hub > summary h2 { font-size: 1.15rem; }
 .hub > .body { display: grid; grid-template-columns: clamp(16rem, 24vw, 30rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
 .sensors, .column { display: grid; gap: 1rem; min-width: 0; }
+.hub.low, .hub.drained { --at: var(--low); border: 2px solid var(--at); background: color-mix(in srgb, var(--at) 16%, var(--card)); } .hub.drained { --at: var(--bad); }
+.power::before { content: ""; display: inline-block; width: 1.5rem; height: .75rem; margin-right: .4rem; border: 1.5px solid currentColor; border-radius: .2rem; background: linear-gradient(90deg, currentColor var(--full), transparent var(--full)) content-box; padding: 1.5px; vertical-align: -.05rem; }
+.low > summary > .power { color: var(--warn); font-weight: 650; } .drained > summary > .power { color: var(--bad); font-weight: 650; }
 .good::before, .bad::before { content: "● "; } .panel > summary > .good, .good { color: var(--good); } .panel > summary > .bad, .bad { color: var(--bad); }
 .alarm { border: 2px solid var(--warn); border-radius: .5rem; padding: .4rem .7rem; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .9rem; } dt { color: var(--second); } dd { font-variant-numeric: tabular-nums; text-align: right; } dd small { color: var(--second); }

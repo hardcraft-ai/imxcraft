@@ -48,6 +48,9 @@ A hub obeys the page only if it has the file `/etc/imxcraft/remote`. The same fr
 command is written to the events with who asked. `release` and `restart` are refused (409) while a hub that shows real measurements has an alarm.
 A board whose boot switch is set to USB download does not come back from a restart: it waits for the computer.
 
+A hub whose battery is below 20 % and not charging is yellow on the page and on the map, below 10 % red, and says how long it has left. One that goes
+silent like that keeps its colour and tells what the battery was at, for as long as the page is open.
+
 Without any hardware: `node server/try.mjs HUB-SERVER WEB [PORT]` starts the server with made-up hubs and sensors that pair, move, break and answer
 commands. It is meant for looking at the page and for CI.
 
